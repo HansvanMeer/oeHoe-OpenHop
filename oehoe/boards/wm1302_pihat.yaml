@@ -1,0 +1,151 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Board profile: Seeed WM1302 LoRaWAN Gateway Module (SPI, EU868, SKU 114992549)
+# on the Seeed WM1302 Raspberry Pi Hat (SKU 113100022), on a Raspberry Pi 3, 4 or 5.
+#
+# From the schematic of the Hat (v1.0), the pinout of the module and the vendor's
+# setup, which uses Semtech's reference configuration unchanged; then run on the
+# hardware: the RSSI offset of the side radio and the TX power per step are measured
+# (below); the absolute RSSI and TX power are not checked against a reference.
+#
+# Checked on the Hat and EU868 module on a Pi 4 (Raspberry Pi OS trixie, 05-12-2026):
+# reception on channel E, CAD and a transmission work;
+# - the side radio answers on CE1 (GPIO7, /dev/spidev0.1), as on the SenseCAP M1. The
+#   schematic of Hat v1.0 shows GPIO6; for a Hat that answers only there, set
+#   spi.sx1261_cs_gpio: 6 and "oehoe-plugin setup" adds dtoverlay=spi0-2cs,cs1_pin=6;
+# - GPIO18 is the BUSY output of the side radio, not a power enable: the Hat has no
+#   power switch (the 3.3 V of the module is always on), so the scripts never drive it;
+# - the temperature sensor is an STTS751 at 0x39.
+
+id: wm1302_pihat
+name: Seeed WM1302 on Raspberry Pi Hat (868 MHz)
+backend: sx1302
+concentrator: SX1302
+
+# The EU868 module: 863-870 MHz. The modules for other bands have no tested profile yet.
+frequency_range_hz: [863000000, 870000000]
+default_region: EU868
+
+spi:
+  sx1302: /dev/spidev0.0      # CE0 (GPIO8), module pin 51
+  sx1261: /dev/spidev0.1      # CE1 (GPIO7), module pin 25
+  speed_hz: 4000000           # fixed in the HAL overlay (loragw_spi.h SPI_SPEED); informative
+
+# sysfs GPIO. Number = base + BCM pin; "auto": the base of this Pi's own GPIO
+# controller (512 on a Pi 3 or 4 with kernel 6.6 or newer, 571 on a Pi 5).
+gpio:
+  sysfs_root: /sys/class/gpio
+  sysfs_base: auto
+  sx1302_reset: {bcm: 17, active_low: false}   # module pin 22, pulsed 1 then 0
+  power_enable: null                           # none: the module's 3.3 V is always on
+  sx1261_reset: {bcm: 5, active_low: true}     # module pin 10, pulsed 0 then 1 (also by the HAL after every CAD)
+  ad5338r_reset: null                          # no AD5338R on this module; GPIO13 is free
+  sx1261_busy: {bcm: 18}                       # module pin 8: BUSY of the side radio, an input of the Pi
+
+reset:
+  tcxo_warmup_s: 0.5
+  power_cycle_drain_s: 3            # no power switch: the resets are held this long instead
+  deep_reset_drain_s: 15
+  deep_reset_default_drain_s: 60
+
+# An STTS751 at 0x39 (product ID 0x00, manufacturer 0x53), checked on 05-12-2026.
+# The Hat also has an ATECC608B on this bus (it only answers when woken).
+temperature_sensor:
+  type: STTS751
+  i2c_bus: /dev/i2c-1               # GPIO2 and GPIO3, module pins 32 and 30
+  i2c_addresses: [0x39, 0x3B, 0x38]
+  file: /tmp/concentrator_temp
+
+board_conf:
+  clksrc: 0                         # as in the vendor's configuration
+  full_duplex: false
+  antenna_gain: 0
+
+radios:
+  radio_0:                          # RF0: RX and TX (one U.FL antenna connector, RFIO)
+    type: SX1250
+    rssi_offset: -215.4             # Semtech's calibration, which Seeed uses too; not checked against a reference
+    rssi_tcomp: {coeff_a: 0, coeff_b: 0, coeff_c: 20.41, coeff_d: 2162.56, coeff_e: 0}
+    tx_enable: true
+  radio_1:
+    type: SX1250
+    rssi_offset: -215.4
+    rssi_tcomp: {coeff_a: 0, coeff_b: 0, coeff_c: 20.41, coeff_d: 2162.56, coeff_e: 0}
+    tx_enable: false
+
+fem:
+  type: unknown                     # not documented for the EU868 module (one FEM with SAW filters)
+  rf_chain: 0
+
+# Semtech reference TX gain LUT for SX1250 (EU868), as the vendor uses it: 12 to 27 dBm.
+# The module is specified up to 26 dBm at 3.3 V. Checked step by step from 12 to 27 dBm on
+# 05-12-2026, through the RSSI at a SenseCAP M1 in the same house: the table is right within
+# 2 dB (1 to 2 dB more than nominal between 16 and 22 dBm). The absolute power needs a meter.
+tx_gain_lut:
+  - {rf_power: 12, pa_gain: 0, pwr_idx: 15}
+  - {rf_power: 13, pa_gain: 0, pwr_idx: 16}
+  - {rf_power: 14, pa_gain: 0, pwr_idx: 17}
+  - {rf_power: 15, pa_gain: 0, pwr_idx: 19}
+  - {rf_power: 16, pa_gain: 0, pwr_idx: 20}
+  - {rf_power: 17, pa_gain: 0, pwr_idx: 22}
+  - {rf_power: 18, pa_gain: 1, pwr_idx: 1}
+  - {rf_power: 19, pa_gain: 1, pwr_idx: 2}
+  - {rf_power: 20, pa_gain: 1, pwr_idx: 3}
+  - {rf_power: 21, pa_gain: 1, pwr_idx: 4}
+  - {rf_power: 22, pa_gain: 1, pwr_idx: 5}
+  - {rf_power: 23, pa_gain: 1, pwr_idx: 6}
+  - {rf_power: 24, pa_gain: 1, pwr_idx: 7}
+  - {rf_power: 25, pa_gain: 1, pwr_idx: 9}
+  - {rf_power: 26, pa_gain: 1, pwr_idx: 11}
+  - {rf_power: 27, pa_gain: 1, pwr_idx: 14}
+
+sx1261:
+  present: true                     # oeHoe always assumes the version with the side radio
+                                    # (not SKU 114993268, "without SX1262")
+  chip: SX1262                      # same receiver as the SX1261; the PRAM patch loads and CAD works (checked 05-12-2026)
+  rx_boost_default: true
+  tcxo: false                       # crystal: RX on channel E and CAD work this way (checked 05-12-2026)
+
+# Correction per receiver (dB), added to every RSSI and noise floor before OpenHop sees them, so that
+# all receivers are on the scale of the SX1302 (which the HAL calibrates with radio_N.rssi_offset).
+# The side radio sits behind the LNA of the module and reads higher: on the same packets the SX1262
+# read 3.9 dB higher than the SX1302 (162 packets, both receivers on one channel, 05-12-2026).
+# The HAL value for the energy threshold follows from it (sx1261_conf.rssi_offset = 4).
+# Radio B (channel G, experimental): it reads 9 dB higher than the SX1262 on the same packets (1004
+# pairs, 05-12-2026), so about 13 dB higher than the SX1302. Derived through the SX1262, not measured
+# against the SX1302 directly. Signal and noise both read higher; the SNR is the same.
+rssi_offsets_db:
+  multisf: 0
+  lora_std: 0
+  sx1261: -4
+  radio_b: -13
+
+# Radio B (the second SX1250) as a separate LoRa receiver: channel G (experimental, off until a
+# modem is switched on for it). The SX1250 belongs to the SX1261 chip family and has a working LoRa
+# modem; after lgw_start the HAL overlay takes it out of the I/Q mode of the SX1302 and sets it up
+# as an SX126x receiver, on its own frequency (loragw_sx1250_lora.c). Tested on this module on
+# 05/06-12-2026 with 62.5 kHz and SF7, next to channel E and with transmissions (15 of 15 sent,
+# radio B back in RX after each). While channel G is on, the AGC firmware of
+# the SX1302 runs with a fixed gain, and radio B is reset before its setup: left in the state of the
+# I/Q mode, with its oscillator near channel E, it made the SX1262 deaf within minutes (06-12-2026).
+radio_b_lora:
+  present: true
+  rx_boost_default: true
+  agc_gains: {analog: 13, decimation: 4}   # what the AGC chose itself at rest on this module (05-12-2026)
+
+# GPS on the Hat: a Quectel L76KB on the UART (GPIO14 and GPIO15, NMEA at 9600 baud).
+# OpenHop reads it itself (gps: in its configuration), for the location and to keep the
+# clock of the Pi right; oeHoe switches that on (setting "gps") and "oehoe-plugin setup"
+# frees the UART (enable_uart=1, no serial console, the user in group dialout).
+# Its 1PPS goes to the module (pin 19), not to the Pi, so the time from the GPS is good
+# to a few hundred milliseconds. GPIO25 high holds it in reset and GPIO12 high puts it
+# in standby (both through a MOSFET); oeHoe never drives them.
+gps:
+  type: L76K
+  device: /dev/serial0
+  baud_rate: 9600
+
+sensors:
+  - id: concentrator
+    type: concentrator_temperature
+    label: concentrator

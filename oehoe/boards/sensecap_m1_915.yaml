@@ -1,0 +1,127 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# DRAFT board profile: SenseCAP M1, 915 MHz version (sold as US915 or AU915):
+# the same Raspberry Pi 4 carrier and SX1302 module, with an RF front end for
+# 902-928 MHz.
+#
+# A copy of sensecap_m1.yaml. Not checked on this hardware yet. The radio values
+# (RSSI offset, temperature compensation, TX gain table) are those of Semtech's
+# Corecell reference, which are the same for EU868 and US915
+# (sx1302_hal/packet_forwarder/global_conf.json.sx1250.EU868 and .US915).
+# TODO: check on the hardware: the side radio (SX1261), the TX power at the
+# antenna connector per gain step, and the GPIO pins (expected the same).
+
+id: sensecap_m1_915
+name: SenseCAP M1 (915 MHz, draft)
+backend: sx1302
+concentrator: SX1302          # SX1302 or SX1303; the HAL treats both the same
+
+# The 915 MHz version: its RF front end covers 902-928 MHz. Every region within
+# that range can be chosen, for example AU915, AS923-x, KR920 or TW920.
+frequency_range_hz: [902000000, 928000000]
+default_region: US915
+
+spi:
+  sx1302: /dev/spidev0.0      # SX130x_conf.com_path
+  sx1261: /dev/spidev0.1      # sx1261_conf.spi_path
+  speed_hz: 4000000           # fixed in the HAL overlay (loragw_spi.h SPI_SPEED); informative
+
+# sysfs GPIO. Number = sysfs_base + BCM pin (Pi 4 with kernel 6.x: base 512).
+# active_low: the asserted level (reset held) is 0.
+gpio:
+  sysfs_root: /sys/class/gpio
+  sysfs_base: 512
+  sx1302_reset: {bcm: 17, active_low: false}   # gpio529, pulsed 1 then 0
+  # GPIO18 is the BUSY output of the SX1261, not a power enable: with the SX1261 held in
+  # reset it is high, also against the Pi's pull-down, and low again once it is released,
+  # also against the pull-up (checked on the SenseCAP M1 on 05-12-2026). The module's power
+  # is always on, so the scripts never drive this pin; a power cycle holds the resets instead.
+  power_enable: null
+  sx1261_busy: {bcm: 18}                       # gpio530, input
+  sx1261_reset: {bcm: 5, active_low: true}     # gpio517, pulsed 0 then 1 (also by the HAL after every CAD)
+  ad5338r_reset: {bcm: 13, active_low: true}   # gpio525, DAC only used in full duplex (unused)
+
+# Reset timing.
+reset:
+  tcxo_warmup_s: 0.5                # wait after reset_lgw.sh start before lora_pkt_fwd starts
+  power_cycle_drain_s: 3            # how long power_cycle_lgw.sh holds the resets (there is no power switch)
+  deep_reset_drain_s: 15            # drain asked for by the watchdog escalation (runs 20 s: 10 s steps)
+  deep_reset_default_drain_s: 60    # reset_lgw.sh deep_reset without an argument
+
+# Temperature: the HAL needs a working sensor, otherwise lgw_start fails.
+temperature_sensor:
+  type: STTS751
+  i2c_bus: /dev/i2c-1               # fixed in the HAL (loragw_i2c.h)
+  i2c_addresses: [0x39, 0x3B, 0x38] # tried in this order by the HAL (loragw_stts751.h)
+  file: /tmp/concentrator_temp      # written by lora_pkt_fwd every stat interval
+
+board_conf:
+  clksrc: 0                         # radio 0 provides the 32 MHz clock
+  full_duplex: false
+  antenna_gain: 0                   # dBi, subtracted from the requested TX power by lora_pkt_fwd
+
+radios:
+  radio_0:                          # RF0: RX and TX through the SKY66420 FEM (PA, LNA, switch)
+    type: SX1250
+    rssi_offset: -215.4
+    rssi_tcomp: {coeff_a: 0, coeff_b: 0, coeff_c: 20.41, coeff_d: 2162.56, coeff_e: 0}
+    tx_enable: true
+  radio_1:                          # RF1: RX only (SAW filter path, no PA)
+    type: SX1250
+    rssi_offset: -215.4
+    rssi_tcomp: {coeff_a: 0, coeff_b: 0, coeff_c: 20.41, coeff_d: 2162.56, coeff_e: 0}
+    tx_enable: false
+
+fem:
+  type: SKY66420
+  rf_chain: 0                       # every channel transmits through rfch 0
+
+# Semtech reference TX gain LUT for SX1250 + SKY66420, 12 to 27 dBm (the same in the EU868 and US915 references).
+# A wrong table can damage the PA. The HAL uses the closest lower entry.
+tx_gain_lut:
+  - {rf_power: 12, pa_gain: 0, pwr_idx: 15}
+  - {rf_power: 13, pa_gain: 0, pwr_idx: 16}
+  - {rf_power: 14, pa_gain: 0, pwr_idx: 17}
+  - {rf_power: 15, pa_gain: 0, pwr_idx: 19}
+  - {rf_power: 16, pa_gain: 0, pwr_idx: 20}
+  - {rf_power: 17, pa_gain: 0, pwr_idx: 22}
+  - {rf_power: 18, pa_gain: 1, pwr_idx: 1}
+  - {rf_power: 19, pa_gain: 1, pwr_idx: 2}
+  - {rf_power: 20, pa_gain: 1, pwr_idx: 3}
+  - {rf_power: 21, pa_gain: 1, pwr_idx: 4}
+  - {rf_power: 22, pa_gain: 1, pwr_idx: 5}
+  - {rf_power: 23, pa_gain: 1, pwr_idx: 6}
+  - {rf_power: 24, pa_gain: 1, pwr_idx: 7}
+  - {rf_power: 25, pa_gain: 1, pwr_idx: 9}
+  - {rf_power: 26, pa_gain: 1, pwr_idx: 11}
+  - {rf_power: 27, pa_gain: 1, pwr_idx: 14}
+
+sx1261:
+  present: true
+  chip: SX1261                      # the PRAM patch and the CAD flow of the HAL are made for the SX1261
+  rx_boost_default: true            # boosted LNA for channel E when ChannelSpec.rx_boost is None
+                                    # (register 0x08AC: 0x96 boosted, 0x94 power saving)
+  tcxo: false                       # clock: crystal. In TCXO mode (DIO3, as the earlier HAL code set it at start)
+                                    # the first CAD after every start timed out (measured on this board)
+
+# Correction per receiver (dB), added to every RSSI and noise floor before OpenHop sees them, so that
+# all receivers are on the scale of the SX1302 (which the HAL calibrates with radio_N.rssi_offset);
+# ChannelSpec.rssi_offset_db defaults to the value for its rx_path. Measured on the 868 MHz SenseCAP
+# (the SX1261 read 4 dB higher than the SX1302, 05-12-2026); assumed the same for this variant.
+rssi_offsets_db:
+  multisf: 0
+  lora_std: 0
+  sx1261: -4
+
+# Sensors of the board, on OpenHop's sensor page. oeHoe reads them and
+# offers each at /api/sensors/<id>; "oehoe-radio apply-openhop-config" adds one
+# OpenHop sensor (type openhop_modem) per entry. Types:
+#   concentrator_temperature  the sensor next to the SX1302, read by lora_pkt_fwd
+#   tmp1075, ds3231           temperature over I2C (bus, address)
+#   ina3221                   one rail: bus, address, channel (1-3), shunt_ohms
+# The I2C bus of the SenseCAP M1 has only the STTS751 (0x39) and, at 0x60,
+# probably the crypto chip from the Helium days; no other sensors.
+sensors:
+  - id: concentrator
+    type: concentrator_temperature
+    label: concentrator

@@ -1,0 +1,308 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""The one root step of the plugin: ``sudo .../oehoe-plugin setup``, then reboot.
+
+What the plugin cannot do as the user ``repeater``:
+
+- SPI and I2C on in ``config.txt`` (the concentrator and its temperature sensor;
+  without that sensor ``lgw_start`` fails), and a fixed VPU clock (``core_freq_min``)
+  for a stable SPI clock on the Pi 4;
+- on a board whose side radio has its chip select on another pin than CE1,
+  the overlay that moves CS1 there (``dtoverlay=spi0-2cs,cs1_pin=6``, for
+  example), so ``/dev/spidev0.1`` reaches it;
+- on a board with a GPS on the UART (the WM1302 Pi Hat): the UART on
+  (``enable_uart=1``), no serial console on it (``cmdline.txt``), and the user
+  in the group ``dialout``, so OpenHop can read the GPS;
+- ``i2c-dev`` loaded at boot, and polling for short SPI transfers;
+- the SPI tuning at every boot (``oehoe-tune.service``: CPU governor
+  ``performance``, SPI polling, real-time priority for the ``spi0`` thread),
+  which the system service did as root at every start;
+- the user ``repeater`` in the groups ``spi``, ``i2c`` and ``gpio``.
+
+``spidev.bufsiz`` is no longer needed: every SPI message of the HAL fits the
+default buffer of 4096 bytes. Each change is shown; nothing is
+changed twice. The Pi needs a reboot afterwards when a boot setting changed.
+
+The board comes from ``--board``, otherwise from the plugin's ``config.json``
+(the data directory next to this release), otherwise the default board.
+"""
+
+from __future__ import annotations
+
+import grp
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+from importlib import resources
+from pathlib import Path
+from typing import Any, Optional
+
+BOOT_CONFIGS = (Path("/boot/firmware/config.txt"), Path("/boot/config.txt"))
+CMDLINES = (Path("/boot/firmware/cmdline.txt"), Path("/boot/cmdline.txt"))
+SERIAL_CONSOLES = ("serial0", "serial1", "ttyAMA0", "ttyS0")
+BOOT_SETTINGS = (
+    ("dtparam=spi", "on", "oeHoe: SPI for the concentrator"),
+    ("dtparam=i2c_arm", "on", "oeHoe: I2C for the temperature sensor of the concentrator"),
+    ("core_freq_min", "500", "oeHoe: fixed VPU clock for a stable SPI clock"),
+)
+MODULES_LOAD = Path("/etc/modules-load.d/oehoe.conf")
+MODPROBE_SPI = Path("/etc/modprobe.d/oehoe-spi-bcm2835.conf")
+TUNE_SCRIPT = Path("/usr/local/sbin/oehoe-tune")
+TUNE_UNIT = Path("/etc/systemd/system/oehoe-tune.service")
+TUNE_UNIT_TEXT = """[Unit]
+Description=oeHoe: SPI tuning for the LoRa concentrator (OpenHop plugin)
+Before=openhop-plugin-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/oehoe-tune
+
+[Install]
+WantedBy=multi-user.target
+"""
+GROUPS = ("spi", "i2c", "gpio")
+DEFAULT_BOARD = "sensecap_m1"
+SPI0_DEFAULT_CS1 = 7  # CE1
+
+
+def plugin_data_dir() -> Optional[Path]:
+    """The data directory of the plugin: ``<plugin>/data`` next to ``<plugin>/releases/<version>/venv``."""
+    try:
+        return Path(sys.prefix).resolve().parents[2] / "data"
+    except IndexError:  # not run from an installed release
+        return None
+
+
+def setup_board(board_id: Optional[str] = None, data: Optional[Path] = None) -> tuple[str, dict[str, Any]]:
+    """(board id, board profile) for the setup: ``--board``, else config.json, else the default."""
+    from ..core.config import load_board
+
+    base = data or plugin_data_dir()
+    if not board_id and base is not None:
+        try:
+            board_id = str(json.loads((base / "config.json").read_text(encoding="utf-8")).get("board") or "").strip()
+        except (OSError, ValueError, AttributeError):
+            board_id = ""
+    board_id = board_id or DEFAULT_BOARD
+    return board_id, load_board(board_id)
+
+
+def board_gps(board: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The GPS section of the board profile, or None when the board has no GPS."""
+    gps = board.get("gps")
+    return gps if isinstance(gps, dict) and gps.get("device") else None
+
+
+def without_serial_console(cmdline: str) -> tuple[str, bool]:
+    """cmdline.txt without ``console=`` on a serial port (the GPS needs the UART); other consoles stay.
+
+    Only the first line counts for the firmware, so only that line is changed; any further lines stay as they are.
+    """
+    first, _, rest = cmdline.partition("\n")
+    words = first.split()
+    kept = [w for w in words if not (w.startswith("console=") and w[8:].split(",")[0] in SERIAL_CONSOLES)]
+    if kept == words:
+        return cmdline, False
+    return " ".join(kept) + "\n" + rest, True
+
+
+def side_radio_cs_gpio(board: dict[str, Any]) -> Optional[int]:
+    """The GPIO of the side radio's chip select when the board moves it off CE1, else None."""
+    cs = (board.get("spi") or {}).get("sx1261_cs_gpio")
+    if cs is None or int(cs) == SPI0_DEFAULT_CS1:
+        return None
+    return int(cs)
+
+
+def ensure_line(path: Path, line: str, dry_run: bool) -> bool:
+    """Add ``line`` to a small configuration file unless it is there; other lines stay."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    if line in (entry.strip() for entry in lines):
+        return False
+    print(f"+ {path}: {line}")
+    if not dry_run:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines + [line]) + "\n", encoding="utf-8")
+    return True
+
+
+def install_tune(dry_run: bool) -> bool:
+    """The tuning script and its boot unit; run it now as well. True when something changed."""
+    script = resources.files("oehoe.plugin").joinpath("oehoe-tune.sh").read_bytes()
+    current = TUNE_SCRIPT.read_bytes() if TUNE_SCRIPT.exists() else None
+    unit = TUNE_UNIT.read_text(encoding="utf-8") if TUNE_UNIT.exists() else None
+    if current == script and unit == TUNE_UNIT_TEXT:
+        return False
+    print(f"+ {TUNE_SCRIPT} and {TUNE_UNIT} (SPI tuning at every boot)")
+    if dry_run:
+        return True
+    TUNE_SCRIPT.parent.mkdir(parents=True, exist_ok=True)
+    TUNE_SCRIPT.write_bytes(script)
+    TUNE_SCRIPT.chmod(0o755)
+    TUNE_UNIT.write_text(TUNE_UNIT_TEXT, encoding="utf-8")
+    subprocess.run(["systemctl", "daemon-reload"], check=False)
+    subprocess.run(["systemctl", "enable", "--now", "oehoe-tune.service"], check=False)
+    return True
+
+
+def _set_dtparam(text: str, name: str, value: str) -> Optional[tuple[str, bool]]:
+    """Set ``name=value`` in an existing ``dtparam=`` line (also a combined one such as
+    ``dtparam=audio=on,spi=off``); None when no dtparam line has the name."""
+    lines = text.split("\n")
+    for i, raw in enumerate(lines):
+        if not raw.startswith("dtparam="):
+            continue
+        items = raw[len("dtparam="):].strip().split(",")
+        for j, item in enumerate(items):
+            key, _, val = item.partition("=")
+            if key.strip() != name:
+                continue
+            if val.strip() == value:
+                return text, False
+            items[j] = f"{name}={value}"
+            lines[i] = "dtparam=" + ",".join(items)
+            return "\n".join(lines), True
+    return None
+
+
+def boot_set(text: str, key: str, value: str, comment: str) -> tuple[str, bool]:
+    """Put ``key=value`` in config.txt, before the first ``dtoverlay=`` line and the first
+    [section]: so it applies to every model, and a ``dtparam=`` cannot be read as a
+    parameter of an overlay above it."""
+    line = f"{key}={value}"
+    if re.search(rf"^{re.escape(line)}\s*$", text, re.M):
+        return text, False
+    if key.startswith("dtparam="):
+        done = _set_dtparam(text, key[len("dtparam="):], value)
+        if done is not None:
+            return done
+    elif re.search(rf"^{re.escape(key)}=", text, re.M):
+        return re.sub(rf"^{re.escape(key)}=.*$", line, text, count=1, flags=re.M), True
+    block = f"# {comment}\n{line}\n"
+    match = re.search(r"^(dtoverlay=|\[)", text, re.M)
+    if match:
+        return text[: match.start()] + block + "\n" + text[match.start():], True
+    return text.rstrip("\n") + "\n\n" + block, True
+
+
+def boot_overlay(text: str, name: str, params: str, comment: str) -> tuple[str, bool]:
+    """Put ``dtoverlay=name,params`` before the first [section], followed by an empty
+    ``dtoverlay=`` so that later ``dtparam=`` lines are not read as its parameters. In an
+    earlier line for the same overlay only these parameters change; its others stay."""
+    line = f"dtoverlay={name}" + (f",{params}" if params else "")
+    if re.search(rf"^{re.escape(line)}\s*$", text, re.M):
+        return text, False
+    same = re.compile(rf"^dtoverlay={re.escape(name)}(,[^\n]*)?[ \t]*$", re.M)
+    match = same.search(text)
+    if match:
+        current = [p for p in (match.group(1) or "").strip().strip(",").split(",") if p]
+        wanted = {}
+        for item in params.split(","):
+            if item:
+                key, _, val = item.partition("=")
+                wanted[key] = val
+        merged = []
+        for item in current:
+            key = item.partition("=")[0]
+            merged.append(f"{key}={wanted.pop(key)}" if key in wanted else item)
+        merged += [f"{key}={val}" for key, val in wanted.items()]
+        new = f"dtoverlay={name}" + ("," + ",".join(merged) if merged else "")
+        return text[: match.start()] + new + text[match.end():], new != match.group(0).rstrip()
+    block = f"# {comment}\n{line}\ndtoverlay=\n"
+    match = re.search(r"^\[", text, re.M)
+    if match:
+        return text[: match.start()] + block + "\n" + text[match.start():], True
+    return text.rstrip("\n") + "\n\n" + block, True
+
+
+def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Optional[str] = None,
+              data: Optional[Path] = None) -> int:
+    if os.geteuid() != 0 and not dry_run:
+        print("Run this with sudo.")
+        return 1
+    try:
+        board_id, board = setup_board(board_id, data)
+    except Exception as exc:  # an unknown board id
+        print(f"Board profile '{board_id}' not found: {exc}")
+        return 1
+    print(f"Board profile: {board_id} ({board.get('name', board_id)})")
+    cs_gpio = side_radio_cs_gpio(board)
+    gps = board_gps(board)
+    reboot = False
+    config = next((p for p in BOOT_CONFIGS if p.exists()), None)
+    if config is None:
+        print("No config.txt found: switch on SPI and I2C yourself.")
+        if cs_gpio is not None:
+            print(f"This board needs the chip select of the side radio on GPIO{cs_gpio}: dtoverlay=spi0-2cs,cs1_pin={cs_gpio}")
+    else:
+        text = original = config.read_text(encoding="utf-8")
+        for key, value, comment in BOOT_SETTINGS:
+            text, changed = boot_set(text, key, value, comment)
+            if changed:
+                print(f"+ {config}: {key}={value}")
+        if cs_gpio is not None:
+            text, changed = boot_overlay(
+                text, "spi0-2cs", f"cs1_pin={cs_gpio}",
+                f"oeHoe: the chip select of the side radio is on GPIO{cs_gpio} ({board.get('name', board_id)})",
+            )
+            if changed:
+                print(f"+ {config}: dtoverlay=spi0-2cs,cs1_pin={cs_gpio}")
+        if gps is not None:
+            text, changed = boot_set(text, "enable_uart", "1", "oeHoe: the UART for the GPS of the board")
+            if changed:
+                print(f"+ {config}: enable_uart=1")
+        if text != original:
+            reboot = True
+            if not dry_run:
+                backup = config.with_name(config.name + ".voor-oehoe")
+                if not backup.exists():
+                    shutil.copy2(config, backup)
+                config.write_text(text, encoding="utf-8")
+    if gps is not None:
+        cmdline = next((p for p in CMDLINES if p.exists()), None)
+        if cmdline is not None:
+            old = cmdline.read_text(encoding="utf-8")
+            new, changed = without_serial_console(old)
+            if changed:
+                print(f"+ {cmdline}: no serial console (the GPS is on the UART)")
+                reboot = True
+                if not dry_run:
+                    backup = cmdline.with_name(cmdline.name + ".voor-oehoe")
+                    if not backup.exists():
+                        shutil.copy2(cmdline, backup)
+                    cmdline.write_text(new, encoding="utf-8")
+        if not dry_run:
+            for unit in ("serial-getty@ttyS0.service", "serial-getty@ttyAMA0.service", "serial-getty@serial0.service"):
+                subprocess.run(["systemctl", "disable", "--now", unit], check=False, capture_output=True)
+    for path, line in ((MODULES_LOAD, "i2c-dev"), (MODPROBE_SPI, "options spi_bcm2835 polling_limit_us=250")):
+        if ensure_line(path, line, dry_run):
+            reboot = True
+    changed = install_tune(dry_run)
+    try:
+        pwd.getpwnam(user)
+    except KeyError:
+        print(f"User {user} does not exist: is OpenHop installed?")
+        return 1
+    for group in GROUPS + (("dialout",) if gps is not None else ()):
+        try:
+            members = grp.getgrnam(group).gr_mem
+        except KeyError:
+            print(f"Group {group} does not exist on this system; skipped")
+            continue
+        if user not in members and pwd.getpwnam(user).pw_gid != grp.getgrnam(group).gr_gid:
+            print(f"+ user {user} into group {group}")
+            reboot = True
+            if not dry_run:
+                subprocess.run(["usermod", "-a", "-G", group, user], check=True)
+    if reboot:
+        print("Done. Reboot the Pi to finish: sudo reboot")
+    elif changed:
+        print("Done; no reboot needed.")
+    else:
+        print("Nothing to do: this Pi is ready for oeHoe.")
+    return 0

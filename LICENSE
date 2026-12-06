@@ -1,0 +1,117 @@
+oeHoe — License
+===============
+
+© 2026 HansvanMeer (GitHub: @HansvanMeer)
+
+This repository contains two categories of content, each covered by
+a different license:
+
+-------------------------------------------------------------------
+1. SOURCE CODE
+-------------------------------------------------------------------
+All source code in this repository — including but not limited to
+Python, C, shell, JavaScript, HTML, CSS, configuration files, board
+profiles, and build scripts — is licensed under the license below,
+except the third-party components in section 5, which keep their own
+licenses:
+
+    PolyForm Noncommercial License 1.0.0
+    https://polyformproject.org/licenses/noncommercial/1.0.0/
+
+The full license text is reproduced in
+LICENSES/PolyForm-Noncommercial-1.0.0.txt. The license field of the
+Python package names this license: that of the oeHoe code. The
+third-party components in section 5 keep their own licenses, also in
+the package.
+
+You may use, copy, modify, and distribute the code for any
+noncommercial purpose. "Noncommercial" means not primarily
+intended for or directed toward commercial advantage or monetary
+compensation.
+
+-------------------------------------------------------------------
+2. DOCUMENTATION
+-------------------------------------------------------------------
+All documentation — including but not limited to README.md, the
+files under docs/ and diagrams — is licensed under:
+
+    Creative Commons Attribution-NonCommercial 4.0 International
+    (CC BY-NC 4.0)
+    https://creativecommons.org/licenses/by-nc/4.0/
+
+The full license text is reproduced in LICENSES/CC-BY-NC-4.0.txt.
+
+You may share and adapt the documentation for noncommercial
+purposes, provided you give appropriate credit (name the project
+and link back to this repository).
+
+-------------------------------------------------------------------
+3. NAME AND LOGO
+-------------------------------------------------------------------
+"oeHoe" and the oeHoe logo (docs/assets/oehoe-logo.svg) are the
+author's brand. They are not licensed under the licenses above; all
+rights are reserved. You may use them to refer to this project.
+
+-------------------------------------------------------------------
+4. COMMERCIAL USE
+-------------------------------------------------------------------
+Commercial use of the code or documentation is NOT permitted
+under the licenses above. All commercial rights are reserved by
+the author. Commercial deployment, resale, or integration into
+for-profit products or services requires a separate written
+agreement with the author.
+
+For commercial licensing inquiries, see COMMERCIAL.md.
+
+-------------------------------------------------------------------
+5. THIRD-PARTY COMPONENTS
+-------------------------------------------------------------------
+  - sx1302_hal (Semtech / Revised BSD License)
+      The files under hal/overlay/ hold the oeHoe changes to the
+      SX1302 HAL. Files under hal/overlay/libloragw/ and
+      hal/overlay/packet_forwarder/ contain modifications of
+      Semtech's BSD-licensed HAL. These files are dual-licensed: the
+      original Semtech code retains its Revised BSD License, and the
+      modifications by HansvanMeer are licensed under PolyForm
+      Noncommercial 1.0.0. Exceptions:
+        * hal/overlay/packet_forwarder/src/capture_thread.c
+        * hal/overlay/packet_forwarder/inc/capture_thread.h
+      are original work by HansvanMeer (not derived from Semtech
+      code) and are licensed solely under PolyForm Noncommercial
+      1.0.0. hal/build.sh fetches the HAL itself; it is not part of
+      this repository. The plugin package contains lora_pkt_fwd built
+      from it; the licenses of the HAL and of the libraries built into
+      it (Semtech, Parson, tinyMT32) are reproduced in
+      LICENSES/SX1302-HAL-LICENSE.txt.
+
+  - Chart.js (MIT License)
+      plugin/ui/chart.umd.min.js, unchanged; its license is in
+      plugin/ui/chart.js-LICENSE.md.
+
+  - The colour tokens of OpenHop's web interface (MIT License)
+      plugin/ui/openhop-theme.css; the license is in
+      plugin/ui/openhop-theme-LICENSE.md.
+
+  - The fonts Inter and Michroma (SIL Open Font License 1.1)
+      plugin/ui/inter-latin.woff2 and plugin/ui/michroma-latin.woff2,
+      Latin subsets; the license is in plugin/ui/fonts-OFL.txt.
+
+  - OpenHop (openhop_core, openhop_repeater)
+      Apart from the colour tokens above, oeHoe contains no OpenHop
+      code. It talks to OpenHop over the openHop Modem protocol and
+      writes the radio part of OpenHop's configuration file.
+
+  - PyYAML (MIT License), installed as a dependency.
+
+Third-party licenses are not affected by this repository's license and
+must be respected when using or redistributing the overlays.
+
+-------------------------------------------------------------------
+6. DISCLAIMER
+-------------------------------------------------------------------
+THE SOFTWARE AND DOCUMENTATION ARE PROVIDED "AS IS", WITHOUT
+WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. THE AUTHOR ACCEPTS NO
+RESPONSIBILITY FOR ANY DAMAGE, INCLUDING BUT NOT LIMITED TO
+HARDWARE DAMAGE, DATA LOSS, SERVICE INTERRUPTION, OR REGULATORY
+NON-COMPLIANCE, RESULTING FROM THE USE OF THIS SOFTWARE OR
+DOCUMENTATION. USE AT YOUR OWN RISK.

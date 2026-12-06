@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+[Unit]
+Description=oeHoe: LoRa hardware as virtual modems for OpenHop
+Documentation=file:///opt/oehoe/src/README.md
+After=network.target
+# Ordering only, no dependency: OpenHop also connects later by itself.
+Before=openhop-repeater.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=oehoe
+Group=oehoe
+# SPI bus tuning must run as root (the plus sign).
+ExecStartPre=+/opt/oehoe/bin/oehoe-tune.sh
+ExecStart=/opt/oehoe/venv/bin/oehoe-radio run --config /etc/oehoe/config.yaml
+Restart=always
+RestartSec=5
+WatchdogSec=60
+TimeoutStartSec=120
+TimeoutStopSec=30
+StateDirectory=oehoe
+AmbientCapabilities=CAP_SYS_NICE
+CapabilityBoundingSet=CAP_SYS_NICE
+LimitRTPRIO=99
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

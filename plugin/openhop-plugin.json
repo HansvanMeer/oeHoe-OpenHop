@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "id": "oehoe",
+  "name": "oeHoe",
+  "version": "0.16.12",
+  "description": "A LoRa concentrator (SenseCAP M1, WM1302) as radios for OpenHop: one modem_tcp radio per channel, with CAD and the board's sensors.",
+  "runtime": {
+    "type": "python",
+    "entrypoint": "oehoe-plugin"
+  },
+  "ui": {
+    "type": "application",
+    "entry": "ui/index.html"
+  },
+  "config": {
+    "defaults": {
+      "board": "sensecap_m1",
+      "backend": {
+        "type": "sx1302",
+        "options": {}
+      },
+      "modems": [
+        {
+          "id": "narrow",
+          "port": 5055,
+          "receiver": "sx1261",
+          "frequency": 869618000,
+          "bandwidth": 62500,
+          "spreading_factor": 8,
+          "coding_rate": 8,
+          "preamble_length": 16,
+          "tx_power": 14,
+          "cad": true
+        }
+      ],
+      "api": {
+        "enabled": true,
+        "listen": "127.0.0.1",
+        "port": 5065
+      },
+      "sensors": {
+        "enabled": true,
+        "poll_interval_s": 30
+      },
+      "openhop": {
+        "fabric": {}
+      },
+      "plugin": {
+        "openhop_config": "auto"
+      },
+      "receive_only": false,
+      "gps": true,
+      "frame_log": {
+        "enabled": false
+      }
+    }
+  }
+}

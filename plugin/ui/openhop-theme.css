@@ -1,0 +1,614 @@
+/* The design tokens of OpenHop's web interface (openHop_RepeaterUI, 660628c 2026-11-07): light (:root) and
+   dark (.dark) from src/assets/base.css, and the other themes from src/themes/, unchanged. The plugin
+   page sets the class "dark" and the attribute data-theme on <html> from OpenHop's theme cookie, so
+   it follows the theme chosen in OpenHop. MIT License, Copyright (c) 2025 Lloyd: see
+   openhop-theme-LICENSE.md. */
+
+:root {
+  /* Brand */
+
+  --openhop-blue: #3b82f6;
+  --openhop-blue-light: #60a5fa;
+
+  --openhop-purple: #8b5cf6;
+  --openhop-purple-light: #a855f7;
+
+  --openhop-gradient: linear-gradient(
+    135deg,
+    var(--openhop-blue) 0%,
+    var(--openhop-purple) 100%
+  );
+
+  /* Surfaces */
+
+  --color-surface: #ffffff;
+  --color-surface-elevated: #f8fbff;
+
+  /* Cool-tinted neutrals to complement blue/purple brand accents */
+  --color-background: #f6f8ff;
+  --color-background-soft: #eef3ff;
+  --color-background-mute: #e4eafb;
+
+  /* Typography */
+
+  --color-heading: #020617;
+
+  --color-text-primary: #0f172a;
+  --color-text-secondary: #334155;
+  --color-text-muted: #64748b;
+
+  --color-text: var(--color-text-secondary);
+
+  /* Borders */
+
+  --color-border: #cbd5e1;
+  --color-border-subtle: #e2e8f0;
+  --color-border-hover: #94a3b8;
+
+  /* Brand accents */
+
+  --color-primary: var(--openhop-blue);
+  --color-secondary: var(--openhop-purple);
+
+  --color-accent-cyan: #38bdf8;
+  --color-accent-green: #22c55e;
+  --color-accent-green-light: #86efac;
+  --color-accent-orange: #c2410c;
+  --color-accent-amber: #f59e0b;
+  --color-accent-purple: var(--openhop-purple);
+  --color-accent-red: #ef4444;
+
+  /* Filled backgrounds */
+
+  --color-primary-bg: #dbeafe;
+  --color-secondary-bg: #ede9fe;
+
+  --color-accent-cyan-bg: #e0f2fe;
+  --color-accent-green-bg: #dcfce7;
+  --color-accent-purple-bg: #ede9fe;
+  --color-accent-red-bg: #fee2e2;
+
+  /* Badges */
+
+  --color-badge-cyan-bg: #dbeafe;
+  /* #2563eb was 4.24:1 on the fill; this is 5.49:1. */
+  --color-badge-cyan-text: #1d4ed8;
+
+  --color-badge-neutral-bg: #f1f5f9;
+  --color-badge-neutral-text: #334155;
+
+  /* Status badges with AA-contrast text (4.5:1+) on their own fill. The
+     accent tints with same-hue text (alert-*, status-badge-*) fall short in
+     light mode. */
+  --color-badge-green-bg: #dcfce7;
+  --color-badge-green-text: #166534;
+  --color-badge-red-bg: #fee2e2;
+  --color-badge-red-text: #991b1b;
+  --color-badge-amber-bg: #fef3c7;
+  --color-badge-amber-text: #92400e;
+
+  /* Glassmorphism */
+
+  --color-glass-bg: rgba(255, 255, 255, 0.72);
+
+  --color-glass-border: rgba(59, 130, 246, 0.08);
+
+  --color-glass-shadow:
+    0 8px 32px rgba(59, 130, 246, 0.06),
+    0 2px 8px rgba(0, 0, 0, 0.03);
+
+  --color-glass-green-bg: linear-gradient(
+    135deg,
+    rgba(34, 197, 94, 0.12),
+    rgba(34, 197, 94, 0.04)
+  );
+
+  --color-glass-green-border: rgba(34, 197, 94, 0.18);
+
+  --color-glass-orange-bg: linear-gradient(
+    135deg,
+    rgba(251, 146, 60, 0.12),
+    rgba(251, 146, 60, 0.04)
+  );
+
+  --color-glass-orange-border: rgba(251, 146, 60, 0.18);
+
+  --section-gap: 160px;
+
+  color-scheme: light;
+
+  --nav-hover-label-shadow:
+    0 0 8px rgba(59, 130, 246, 0.25);
+
+  --nav-hover-icon-shadow:
+    drop-shadow(0 0 4px rgba(59, 130, 246, 0.35));
+}
+
+.dark {
+  /* Brand */
+
+  --openhop-blue: #60a5fa;
+  --openhop-purple: #a855f7;
+
+  --openhop-gradient: linear-gradient(
+    135deg,
+    var(--openhop-blue) 0%,
+    var(--openhop-purple) 100%
+  );
+
+  /* Surfaces */
+
+  /* Deep blue-slate dark ramp for rich depth */
+  --color-background: #05070d;
+  --color-background-soft: #05070d;
+  --color-background-mute: #0d121f;
+
+  --color-surface: #05070d;
+  --color-surface-elevated: #0d121f;
+
+  /* Typography */
+
+  --color-heading: #ffffff;
+
+  --color-text-primary: #f8fafc;
+  --color-text-secondary: #cbd5e1;
+  --color-text-muted: #94a3b8;
+
+  --color-text: var(--color-text-secondary);
+
+  /* Borders */
+
+  --color-border: #374151;
+  --color-border-subtle: #1f2937;
+  --color-border-hover: #4b5563;
+
+  /* Brand accents */
+
+  --color-primary: var(--openhop-blue);
+  --color-secondary: var(--openhop-purple);
+
+  --color-accent-cyan: #38bdf8;
+  --color-accent-green: #4ade80;
+  --color-accent-green-light: #bbf7d0;
+  --color-accent-orange: #ea580c;
+  --color-accent-amber: #fbbf24;
+  --color-accent-purple: #c084fc;
+  --color-accent-red: #f87171;
+
+  /* Filled backgrounds */
+
+  --color-primary-bg: #1e3a8a;
+  --color-secondary-bg: #581c87;
+
+  --color-accent-cyan-bg: #164e63;
+  --color-accent-green-bg: #14532d;
+  --color-accent-purple-bg: #581c87;
+  --color-accent-red-bg: #7f1d1d;
+
+  /* Badges */
+
+  --color-badge-cyan-bg: rgba(59, 130, 246, 0.15);
+  --color-badge-cyan-text: #93c5fd;
+
+  --color-badge-neutral-bg: #1f2937;
+  --color-badge-neutral-text: #cbd5e1;
+
+  --color-badge-green-bg: rgba(34, 197, 94, 0.15);
+  --color-badge-green-text: #86efac;
+  --color-badge-red-bg: rgba(239, 68, 68, 0.15);
+  --color-badge-red-text: #fca5a5;
+  --color-badge-amber-bg: rgba(245, 158, 11, 0.15);
+  --color-badge-amber-text: #fcd34d;
+
+  /* Glassmorphism */
+
+  --color-glass-bg: rgba(17, 24, 39, 0.72);
+
+  --color-glass-border: rgba(96, 165, 250, 0.08);
+
+  --color-glass-shadow:
+    0 12px 40px rgba(0, 0, 0, 0.35);
+
+  --color-glass-green-bg: linear-gradient(
+    135deg,
+    rgba(34, 197, 94, 0.15),
+    rgba(34, 197, 94, 0.05)
+  );
+
+  --color-glass-green-border: rgba(34, 197, 94, 0.15);
+
+  --color-glass-orange-bg: linear-gradient(
+    135deg,
+    rgba(251, 146, 60, 0.15),
+    rgba(251, 146, 60, 0.05)
+  );
+
+  --color-glass-orange-border: rgba(251, 146, 60, 0.15);
+
+  color-scheme: dark;
+
+  --nav-hover-label-shadow:
+    0 0 4px var(--color-surface),
+    0 0 10px var(--openhop-blue),
+    0 0 20px var(--openhop-purple);
+
+  --nav-hover-icon-shadow:
+    drop-shadow(0 0 5px var(--openhop-blue));
+}
+
+/* AMOLED: true black with neutral greys, for OLED screens. Builds on dark. */
+
+html[data-theme='amoled'] {
+  --openhop-blue: #ffffff;
+  --openhop-purple: #a3a3a3;
+
+  --color-background: #000000;
+  --color-background-soft: #000000;
+  --color-background-mute: #111111;
+  --color-surface: #000000;
+  --color-surface-elevated: #0a0a0a;
+
+  --color-heading: #ffffff;
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #d4d4d4;
+  --color-text-muted: #8a8a8a;
+
+  --color-border: #333333;
+  --color-border-subtle: #1a1a1a;
+  --color-border-hover: #525252;
+
+  --color-primary-bg: #262626;
+  --color-secondary-bg: #1a1a1a;
+
+  --color-badge-cyan-bg: rgba(255, 255, 255, 0.1);
+  --color-badge-cyan-text: #e5e5e5;
+  --color-badge-neutral-bg: #171717;
+  --color-badge-neutral-text: #d4d4d4;
+
+  --color-glass-bg: rgba(0, 0, 0, 0.85);
+  --color-glass-border: rgba(255, 255, 255, 0.08);
+  --color-glass-shadow: none;
+}
+
+/* Hacker theme: phosphor green on black. Builds on the dark palette (the
+   `.dark` class is also applied), so only tokens that differ are set here. */
+
+html[data-theme='hacker'] {
+  --openhop-blue: #00ff41;
+  --openhop-blue-light: #5cff85;
+  --openhop-purple: #39ff14;
+  --openhop-purple-light: #8cff6e;
+
+  --openhop-gradient: linear-gradient(135deg, #00ff41 0%, #00b82e 100%);
+
+  /* Surfaces */
+  --color-background: #000000;
+  --color-background-soft: #010702;
+  --color-background-mute: #031a08;
+
+  --color-surface: #000000;
+  --color-surface-elevated: #030d05;
+
+  /* Typography */
+  --color-heading: #5cff85;
+  --color-text-primary: #00ff41;
+  --color-text-secondary: #00cc33;
+  --color-text-muted: #0a8f2a;
+  --color-text: var(--color-text-secondary);
+
+  /* Borders */
+  --color-border: #0f5c22;
+  --color-border-subtle: #073a14;
+  --color-border-hover: #14a83a;
+
+  /* Accents */
+  --color-primary: var(--openhop-blue);
+  --color-secondary: var(--openhop-purple);
+
+  --color-accent-cyan: #00ffcc;
+  --color-accent-green: #00ff41;
+  --color-accent-green-light: #a8ffbe;
+  --color-accent-orange: #ffb000;
+  --color-accent-amber: #ffd000;
+  --color-accent-purple: #b4ff00;
+  --color-accent-red: #ff3b3b;
+
+  /* Filled backgrounds */
+  --color-primary-bg: #04310f;
+  --color-secondary-bg: #0b3a06;
+
+  --color-accent-cyan-bg: #003b30;
+  --color-accent-green-bg: #04310f;
+  --color-accent-purple-bg: #253800;
+  --color-accent-red-bg: #3d0606;
+
+  /* Badges */
+  --color-badge-cyan-bg: rgba(0, 255, 204, 0.12);
+  --color-badge-cyan-text: #66ffe0;
+  --color-badge-neutral-bg: #062410;
+  --color-badge-neutral-text: #00cc33;
+  --color-badge-green-bg: rgba(0, 255, 65, 0.12);
+  --color-badge-green-text: #5cff85;
+  --color-badge-red-bg: rgba(255, 59, 59, 0.15);
+  --color-badge-red-text: #ff8a8a;
+  --color-badge-amber-bg: rgba(255, 208, 0, 0.12);
+  --color-badge-amber-text: #ffe066;
+
+  /* Glass */
+  --color-glass-bg: rgba(0, 12, 3, 0.8);
+  --color-glass-border: rgba(0, 255, 65, 0.15);
+  --color-glass-shadow: 0 0 24px rgba(0, 255, 65, 0.08);
+
+  --nav-hover-label-shadow: 0 0 6px #00ff41, 0 0 14px rgba(0, 255, 65, 0.6);
+  --nav-hover-icon-shadow: drop-shadow(0 0 5px #00ff41);
+
+  --theme-font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas,
+    monospace;
+
+  color-scheme: dark;
+}
+
+html[data-theme='hacker'] body,
+html[data-theme='hacker'] button,
+html[data-theme='hacker'] input,
+html[data-theme='hacker'] select,
+html[data-theme='hacker'] textarea,
+html[data-theme='hacker'] .font-sans,
+html[data-theme='hacker'] .font-heading {
+  font-family: var(--theme-font-mono);
+}
+
+html[data-theme='hacker'] h1,
+html[data-theme='hacker'] h2,
+html[data-theme='hacker'] h3 {
+  text-shadow: 0 0 6px rgba(0, 255, 65, 0.45);
+}
+
+html[data-theme='hacker'] ::selection {
+  background: #00ff41;
+  color: #000000;
+}
+
+/* Midnight: deep navy with periwinkle accents. Builds on dark. */
+
+html[data-theme='midnight'] {
+  --openhop-blue: #5b7cfa;
+  --openhop-purple: #8b9cff;
+
+  --color-background: #0b1026;
+  --color-background-soft: #0e1430;
+  --color-background-mute: #151d3d;
+  --color-surface: #0e1430;
+  --color-surface-elevated: #1a2445;
+
+  --color-heading: #ffffff;
+  --color-text-primary: #e0e7ff;
+  --color-text-secondary: #b4c0e6;
+  --color-text-muted: #7d8bb8;
+
+  --color-border: #2a3766;
+  --color-border-subtle: #1e2a52;
+  --color-border-hover: #3c4c85;
+
+  --color-accent-cyan: #67d4ff;
+
+  --color-primary-bg: #1f2d6b;
+  --color-secondary-bg: #2a2f73;
+
+  --color-badge-cyan-bg: rgba(91, 124, 250, 0.18);
+  --color-badge-cyan-text: #b4c4ff;
+  --color-badge-neutral-bg: #1a2445;
+  --color-badge-neutral-text: #b4c0e6;
+
+  --color-glass-bg: rgba(14, 20, 48, 0.78);
+  --color-glass-border: rgba(91, 124, 250, 0.12);
+}
+
+/* Cyberpunk: neon pink and cyan on deep violet. Builds on dark. */
+
+html[data-theme='cyberpunk'] {
+  --openhop-blue: #ff2fb4;
+  --openhop-purple: #00f0ff;
+
+  --color-background: #14091f;
+  --color-background-soft: #180b26;
+  --color-background-mute: #22102f;
+  --color-surface: #180b26;
+  --color-surface-elevated: #2a1238;
+
+  --color-heading: #ffffff;
+  --color-text-primary: #f5e9ff;
+  --color-text-secondary: #d9c2ec;
+  --color-text-muted: #9a7fb3;
+
+  --color-border: #4d2366;
+  --color-border-subtle: #3a1a4d;
+  --color-border-hover: #6b3190;
+
+  --color-accent-cyan: #00f0ff;
+  --color-accent-green: #39ff9e;
+  --color-accent-amber: #ffe600;
+  --color-accent-purple: #c86bff;
+  --color-accent-red: #ff4d6d;
+
+  --color-primary-bg: #4a0f3a;
+  --color-secondary-bg: #063a45;
+
+  --color-badge-cyan-bg: rgba(0, 240, 255, 0.14);
+  --color-badge-cyan-text: #7ff8ff;
+  --color-badge-neutral-bg: #2a1238;
+  --color-badge-neutral-text: #d9c2ec;
+
+  --color-glass-bg: rgba(24, 11, 38, 0.78);
+  --color-glass-border: rgba(255, 47, 180, 0.15);
+  --color-glass-shadow: 0 0 24px rgba(255, 47, 180, 0.08);
+}
+
+/* Dracula: the Dracula colour scheme (draculatheme.com). Builds on dark. */
+
+html[data-theme='dracula'] {
+  --openhop-blue: #bd93f9;
+  --openhop-purple: #ff79c6;
+
+  --color-background: #282a36;
+  --color-background-soft: #282a36;
+  --color-background-mute: #343746;
+  --color-surface: #282a36;
+  --color-surface-elevated: #343746;
+
+  --color-heading: #ffffff;
+  --color-text-primary: #f8f8f2;
+  --color-text-secondary: #d6d6e0;
+  --color-text-muted: #8f9bc8;
+
+  --color-border: #565a73;
+  --color-border-subtle: #44475a;
+  --color-border-hover: #6272a4;
+
+  --color-accent-cyan: #8be9fd;
+  --color-accent-green: #50fa7b;
+  --color-accent-green-light: #b5fcc8;
+  --color-accent-orange: #ffb86c;
+  --color-accent-amber: #f1fa8c;
+  --color-accent-purple: #bd93f9;
+  --color-accent-red: #ff5555;
+
+  --color-primary-bg: #4b3d6e;
+  --color-secondary-bg: #5c3553;
+
+  --color-badge-cyan-bg: rgba(139, 233, 253, 0.14);
+  --color-badge-cyan-text: #8be9fd;
+  --color-badge-neutral-bg: #44475a;
+  --color-badge-neutral-text: #f8f8f2;
+  --color-badge-green-text: #50fa7b;
+  --color-badge-red-text: #ff8a8a;
+  --color-badge-amber-text: #f1fa8c;
+
+  --color-glass-bg: rgba(40, 42, 54, 0.82);
+  --color-glass-border: rgba(189, 147, 249, 0.12);
+}
+
+/* Nord: the Nord polar-night palette (nordtheme.com). Builds on dark. */
+
+html[data-theme='nord'] {
+  --openhop-blue: #88c0d0;
+  --openhop-purple: #81a1c1;
+
+  --color-background: #2e3440;
+  --color-background-soft: #2e3440;
+  --color-background-mute: #3b4252;
+  --color-surface: #2e3440;
+  --color-surface-elevated: #3b4252;
+
+  --color-heading: #eceff4;
+  --color-text-primary: #eceff4;
+  --color-text-secondary: #d8dee9;
+  --color-text-muted: #9aa5b8;
+
+  --color-border: #4c566a;
+  --color-border-subtle: #434c5e;
+  --color-border-hover: #616e88;
+
+  --color-accent-cyan: #8fbcbb;
+  --color-accent-green: #a3be8c;
+  --color-accent-green-light: #c8dbb8;
+  --color-accent-orange: #d08770;
+  --color-accent-amber: #ebcb8b;
+  --color-accent-purple: #b48ead;
+  --color-accent-red: #bf616a;
+
+  --color-primary-bg: #3d5866;
+  --color-secondary-bg: #3e4f66;
+
+  --color-badge-cyan-bg: rgba(136, 192, 208, 0.16);
+  --color-badge-cyan-text: #a9d4e0;
+  --color-badge-neutral-bg: #434c5e;
+  --color-badge-neutral-text: #d8dee9;
+  --color-badge-green-text: #c8dbb8;
+  --color-badge-red-text: #e0a3a9;
+  --color-badge-amber-text: #ebcb8b;
+
+  --color-glass-bg: rgba(46, 52, 64, 0.82);
+  --color-glass-border: rgba(136, 192, 208, 0.1);
+}
+
+/* Forest: muted pine greens with sage accents. Builds on dark. */
+
+html[data-theme='forest'] {
+  --openhop-blue: #a3d9a5;
+  --openhop-purple: #7fbf8a;
+
+  --color-background: #1a2b20;
+  --color-background-soft: #1a2b20;
+  --color-background-mute: #223828;
+  --color-surface: #1a2b20;
+  --color-surface-elevated: #2a4534;
+
+  --color-heading: #f2f9f2;
+  --color-text-primary: #e8f3e8;
+  --color-text-secondary: #c3dcc5;
+  --color-text-muted: #8aa890;
+
+  --color-border: #3f6149;
+  --color-border-subtle: #2e4a37;
+  --color-border-hover: #557d61;
+
+  --color-accent-cyan: #8fd3c7;
+  --color-accent-green: #8fd694;
+  --color-accent-amber: #e3c46b;
+  --color-accent-orange: #d9935b;
+  --color-accent-purple: #b8a6d9;
+  --color-accent-red: #e07a6e;
+
+  --color-primary-bg: #2f5a3a;
+  --color-secondary-bg: #2a4d34;
+
+  --color-badge-cyan-bg: rgba(163, 217, 165, 0.15);
+  --color-badge-cyan-text: #c4ebc6;
+  --color-badge-neutral-bg: #2a4534;
+  --color-badge-neutral-text: #c3dcc5;
+
+  --color-glass-bg: rgba(26, 43, 32, 0.82);
+  --color-glass-border: rgba(163, 217, 165, 0.12);
+}
+
+/* Synthwave: retro sunset coral and hot pink on purple. Builds on dark. */
+
+html[data-theme='synthwave'] {
+  --openhop-blue: #ff8a65;
+  --openhop-purple: #ff2e97;
+
+  --color-background: #2b1854;
+  --color-background-soft: #2b1854;
+  --color-background-mute: #351e62;
+  --color-surface: #2b1854;
+  --color-surface-elevated: #3d2468;
+
+  --color-heading: #ffffff;
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #e4d4ff;
+  --color-text-muted: #a68fd1;
+
+  --color-border: #5a3a8f;
+  --color-border-subtle: #4a2d7a;
+  --color-border-hover: #7350ad;
+
+  --color-accent-cyan: #36f9f6;
+  --color-accent-green: #72f1b8;
+  --color-accent-amber: #fede5d;
+  --color-accent-orange: #ff8a65;
+  --color-accent-purple: #c792ea;
+  --color-accent-red: #fe4450;
+
+  --color-primary-bg: #6b2f4f;
+  --color-secondary-bg: #6b1f5a;
+
+  --color-badge-cyan-bg: rgba(54, 249, 246, 0.14);
+  --color-badge-cyan-text: #8ffcfa;
+  --color-badge-neutral-bg: #3d2468;
+  --color-badge-neutral-text: #e4d4ff;
+
+  --color-glass-bg: rgba(43, 24, 84, 0.8);
+  --color-glass-border: rgba(255, 138, 101, 0.14);
+  --color-glass-shadow: 0 0 24px rgba(255, 46, 151, 0.08);
+}

@@ -1,0 +1,198 @@
+/* SPDX-FileCopyrightText: 2026 Hans van Meer */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* The plugin page of oeHoe: the look of OpenHop's web interface (its design tokens in openhop-theme.css,
+   its fonts, cards, buttons, badges, tables and inputs), with a header like the front of the oeHoe
+   enclosure: matte black, with the owl in silver and light blue. app.js sets the class "dark" and the
+   attribute data-theme on <html> from OpenHop's theme cookie, so the page follows OpenHop's theme. */
+
+/* Inter for text and Michroma for headings, as in OpenHop; bundled, so they also work without internet.
+   Without the files the page uses the font of the system. */
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 300 800; font-display: swap; src: url("inter-latin.woff2") format("woff2"); }
+@font-face { font-family: "Michroma"; font-style: normal; font-weight: 400; font-display: swap; src: url("michroma-latin.woff2") format("woff2"); }
+
+:root {
+  /* the names this page and its charts use, on OpenHop's tokens */
+  --bg: var(--color-background); --fg: var(--color-text-primary); --fg2: var(--color-text-secondary);
+  --card: var(--color-surface); --card2: var(--color-surface-elevated); --muted: var(--color-text-muted);
+  --border: var(--color-border-subtle); --border-strong: var(--color-border); --heading: var(--color-heading);
+  --accent: var(--color-primary); --accent2: var(--color-secondary); --cyan: var(--color-accent-cyan); --teal: #0ea5a4;
+  --good: var(--color-accent-green); --warn: var(--color-accent-amber); --bad: var(--color-accent-red);
+  --input-bg: var(--color-background-mute); --card-bg: color-mix(in srgb, var(--card) 82%, transparent);
+  --card-shadow: 0 4px 12px rgb(15 23 42 / 6%); --head-bg: color-mix(in srgb, var(--fg) 5%, transparent);
+  /* the oeHoe enclosure: matte black, silver and light blue */
+  --oehoe-black: #1a1b1e; --oehoe-line: #2c2e33; --oehoe-silver: #cfcfd4; --oehoe-silver-dim: #9a9ca3; --oehoe-blue: #7fc8ff;
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+  --font-heading: Michroma, var(--font-sans);
+  color-scheme: light;
+}
+.dark {
+  --input-bg: rgb(255 255 255 / 5%); --card-bg: color-mix(in srgb, var(--card2) 88%, transparent);
+  --card-shadow: 0 4px 14px rgb(0 0 0 / 35%); --head-bg: rgb(255 255 255 / 5%);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; min-height: 100vh; font: 15px/1.5 var(--font-sans); color: var(--fg);
+  /* the soft blue and purple glow behind OpenHop's pages */
+  background:
+    radial-gradient(900px 520px at 0% -8%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 70%),
+    radial-gradient(820px 480px at 100% 0%, color-mix(in srgb, var(--accent2) 9%, transparent), transparent 70%),
+    var(--bg);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility;
+}
+h1, h2, h3 { font-family: var(--font-heading); font-weight: 700; letter-spacing: 0.01em; color: var(--heading); }
+a { color: var(--accent); }
+
+/* Header: the front panel of the enclosure */
+header.panel {
+  position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+  padding: 10px 24px; background: var(--oehoe-black); border-bottom: 1px solid var(--oehoe-line); color: var(--oehoe-silver);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 25%);
+}
+header .brand { display: flex; align-items: center; }
+header .brand { margin: 0; }
+header .brand img { display: block; height: 46px; width: auto; }
+header .meta { font-size: 12.5px; line-height: 1.4; color: var(--oehoe-silver-dim); border-left: 1px solid var(--oehoe-line); padding-left: 16px; }
+header .meta strong { display: block; color: var(--oehoe-silver); font-weight: 500; }
+header nav { margin-left: auto; display: flex; gap: 2px; }
+header nav button {
+  background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--oehoe-silver-dim);
+  padding: 9px 14px; font-size: 14px; font-weight: 500;
+}
+header nav button:hover { background: none; color: var(--oehoe-silver); }
+header nav button.active { color: #fff; border-bottom-color: var(--oehoe-blue); }
+header a.back {
+  color: var(--oehoe-silver-dim); text-decoration: none; font-size: 13px; font-weight: 500; white-space: nowrap;
+  border: 1px solid #3a3c42; border-radius: 8px; padding: 6px 11px;
+}
+header a.back:hover { color: var(--oehoe-silver); border-color: var(--oehoe-silver-dim); }
+
+main { padding: 20px 24px 32px; max-width: 1400px; }
+
+/* Cards: OpenHop's glass cards. overflow-x: a wide table scrolls inside its card. */
+.card {
+  background: var(--card-bg); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px);
+  border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin-bottom: 16px;
+  box-shadow: var(--card-shadow); overflow-x: auto;
+}
+.card h2 { font-size: 15px; margin: 0 0 12px; }
+.card > p:last-child { margin-bottom: 0; }
+.muted { color: var(--muted); }
+.notice {
+  margin: 16px 24px 0; padding: 12px 14px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  background: var(--color-badge-amber-bg); color: var(--color-badge-amber-text);
+}
+.notice.error { border-color: color-mix(in srgb, var(--bad) 35%, transparent); background: var(--color-badge-red-bg); color: var(--color-badge-red-text); }
+form .notice { margin: 0 0 16px; }
+.notice a { color: inherit; font-weight: 600; }
+
+/* Tables */
+table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+thead th { font-weight: 500; color: var(--muted); font-size: 13px; background: var(--head-bg); }
+thead th:first-child { border-top-left-radius: 8px; }
+thead th:last-child { border-top-right-radius: 8px; }
+tbody tr:last-child > td { border-bottom: 0; }
+td input, td select { width: 100%; min-width: 70px; }
+td select[name=receiver] { min-width: 100px; }
+tr.modem-row { cursor: pointer; }
+tr.modem-row:hover > td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+tr.details > td { background: color-mix(in srgb, var(--fg) 3%, transparent); white-space: normal; }
+td .pct { color: var(--muted); font-size: 12px; }
+#modems th, #modems td { padding-left: 9px; padding-right: 9px; }  /* fourteen columns: a bit tighter */
+
+/* Badges: OpenHop's pills, filled, no border */
+.badge {
+  display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 1.5;
+  background: var(--color-badge-neutral-bg); color: var(--color-badge-neutral-text);
+}
+.badge.good { background: var(--color-badge-green-bg); color: var(--color-badge-green-text); }
+.badge.warn { background: var(--color-badge-amber-bg); color: var(--color-badge-amber-text); }
+.badge.bad { background: var(--color-badge-red-bg); color: var(--color-badge-red-text); }
+.good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; }
+label { display: block; margin: 8px 0; }
+
+/* Inputs and buttons: OpenHop's, tinted, never white on blue */
+input, select, button, textarea { font: inherit; color: inherit; }
+input[type=number], input[type=text], input[type=password], select, textarea {
+  background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 14px;
+}
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; vertical-align: -3px; margin: 0 6px 0 0; }
+button {
+  background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 14px; font-size: 14px;
+  font-weight: 500; cursor: pointer; transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+button:hover { background: var(--border); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); color: var(--accent); }
+button.primary:hover { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+button.danger { background: color-mix(in srgb, var(--bad) 12%, transparent); border-color: color-mix(in srgb, var(--bad) 45%, transparent); color: var(--bad); }
+button.danger:hover { background: color-mix(in srgb, var(--bad) 22%, transparent); }
+.actions { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+
+pre#log { max-height: 70vh; overflow: auto; font-size: 12px; margin: 10px 0 0; white-space: pre-wrap; }
+code { background: var(--input-bg); padding: 1px 5px; border-radius: 5px; font-size: 0.92em; }
+ul#events { margin: 0; padding: 0; list-style: none; }
+ul#events li { margin: 4px 0; }
+ul#events li[title] { cursor: help; }
+ul.rules { margin: 4px 0 14px; padding-left: 20px; color: var(--fg2); }
+ul.rules li { margin: 4px 0; }
+details.card > summary { cursor: pointer; font-family: var(--font-heading); font-weight: 700; font-size: 15px; color: var(--heading); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px 18px; margin-top: 10px; }
+.grid label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+fieldset.modem { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+fieldset.modem legend { font-weight: 600; padding: 0 6px; }
+fieldset.modem .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 18px; }
+.pair { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dotted var(--border); padding: 2px 0; }
+input.invalid { border-color: var(--bad) !important; }
+#radio-slots td { vertical-align: top; }
+#radio-slots input[name=id] { min-width: 120px; }
+#radio-slots input[name=port] { width: 90px; min-width: 70px; }
+.small { font-size: 12px; white-space: normal; }
+#modem-limit.bad { color: var(--bad); font-weight: 600; }
+.card.refused { border-color: color-mix(in srgb, var(--bad) 55%, transparent); }
+.card.refused h2 { color: var(--bad); }
+.refused-line { color: var(--bad); font-size: 12px; white-space: normal; margin-top: 2px; }
+
+/* Frequency bar: the channels, the RF centre, the range of the SX1302 channels around it and the
+   ranges where the centre may not be */
+.freqbar { margin: 14px 0 4px; min-width: 640px; }
+.freqbar svg { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font-sans); }
+.freqbar .axis { stroke: var(--border-strong); stroke-width: 1; }
+.freqbar .tick { stroke: var(--border-strong); stroke-width: 1; }
+.freqbar .tick-label { fill: var(--muted); font-size: 11px; text-anchor: middle; }
+.freqbar .if-range { fill: color-mix(in srgb, var(--accent) 7%, transparent); stroke: color-mix(in srgb, var(--accent) 45%, transparent); stroke-dasharray: 4 3; }
+.freqbar .zone { fill: color-mix(in srgb, var(--bad) 16%, transparent); stroke: color-mix(in srgb, var(--bad) 55%, transparent); }
+.freqbar .chan { fill: color-mix(in srgb, var(--accent) 35%, transparent); stroke: var(--accent); }
+.freqbar .chan.side { fill: color-mix(in srgb, var(--cyan) 35%, transparent); stroke: var(--cyan); }
+.freqbar .chan-label { fill: var(--fg); font-size: 12px; font-weight: 600; text-anchor: middle; }
+.freqbar .centre { stroke: var(--fg); stroke-width: 2; }
+.freqbar .centre-label { fill: var(--fg); font-size: 11px; font-weight: 600; text-anchor: middle; }
+.freqbar .note { fill: var(--muted); font-size: 11px; }
+.freqbar .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.freqbar .legend span::before { content: ""; display: inline-block; width: 12px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.freqbar .legend .l-chan::before { background: color-mix(in srgb, var(--accent) 35%, transparent); border: 1px solid var(--accent); }
+.freqbar .legend .l-side::before { background: color-mix(in srgb, var(--cyan) 35%, transparent); border: 1px solid var(--cyan); }
+.freqbar .legend .l-if::before { background: color-mix(in srgb, var(--accent) 7%, transparent); border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); }
+.freqbar .legend .l-zone::before { background: color-mix(in srgb, var(--bad) 16%, transparent); border: 1px solid color-mix(in srgb, var(--bad) 55%, transparent); }
+.freqbar .legend .l-centre::before { width: 2px; background: var(--fg); border-radius: 0; }
+
+/* Charts tab: Chart.js as in OpenHop, and a heat map grid as OpenHop's LBT heat map */
+.chart-controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.chart-controls label { display: flex; align-items: center; gap: 6px; margin: 0; }
+.card.chart h2 { margin-bottom: 2px; }
+.chart-box { position: relative; height: 280px; margin-top: 8px; }
+.heat-grid { display: grid; gap: 2px; margin-top: 10px; }
+.heat-label { font-size: 11px; color: var(--fg2); text-align: right; padding-right: 6px; line-height: 14px; white-space: nowrap; }
+.heat-cell { height: 14px; border-radius: 2px; background: var(--input-bg); }
+.heat-cell.on { background: var(--accent); }
+.heat-time { font-size: 10px; color: var(--muted); text-align: center; white-space: nowrap; overflow: visible; }
+.heat-scale { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); margin-top: 8px; }
+.heat-scale .bar { width: 120px; height: 8px; border-radius: 2px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 15%, transparent), var(--accent)); }

@@ -1,0 +1,508 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""The virtual openHop Modem: one TCP port per OpenHop radio.
+
+OpenHop connects to it with its own radio type ``modem_tcp``
+(``TCPLoRaRadio`` in openhop_core). The behaviour follows the openHop Modem
+firmware and what the client expects:
+
+- PING, SET_CONFIG, TX_REQUEST/TX_DONE, RX_START/RX_STARTED and RX_PACKET are
+  the core; STATUS_REQ, NOISE_REQ and GET_RF_CAPS always get a quick answer,
+  so the client never waits for a timeout;
+- CAD_REQUEST runs a real CAD on the hardware, through the TX queue,
+  with the thresholds of SET_CAD_PARAMS. OpenHop does the waiting when the
+  channel is busy. Without CAD on the channel the answer is "clear"; a CAD
+  that did not finish gives ERR_CAD_FAILED, which OpenHop treats as clear;
+- SET_CONFIG is answered right away. OpenHop chooses the air settings of its
+  radio: the addon checks them against the hardware (otherwise
+  ``ERR_INVALID_CONFIG``) and applies them a moment later, together with
+  the other settings OpenHop pushes one by one;
+- GET_RF_CAPS reports the boosted RX gain for a receiver that has one; the
+  addon follows SET_RX_BOOST;
+- CMD_ERROR has no request id; the server only sends it when the request
+  itself fails;
+- one client at a time: a new connection replaces the old one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import hmac
+import logging
+import struct
+import time
+from typing import Optional, Protocol
+
+from ..backends.base import TX_BLOCKED, CadOutcome, CadParams, ChannelSpec, LoRaParams, RadioBackend, RxFrame
+from ..core.config import RadioSpec
+from ..core.rx_pipeline import RxPipeline
+from ..core.tx_scheduler import TxOutcome, TxScheduler
+from . import frames as fr
+
+log = logging.getLogger("oehoe.modem")
+
+
+class ModemController(Protocol):
+    """What a modem server asks of the addon (``Addon`` implements it)."""
+
+    def effective_channel(self, channel_id: str) -> ChannelSpec: ...
+
+    def request_change(
+        self, channel_id: str, *, params: Optional[LoRaParams] = None, rx_boost: Optional[bool] = None
+    ) -> list[str]: ...
+
+
+@dataclasses.dataclass
+class ModemStats:
+    connections: int = 0
+    rx_delivered: int = 0
+    tx_requests: int = 0
+    tx_done: int = 0
+    tx_failed: int = 0
+    tx_refused: int = 0  # refused because no channel of this modem may transmit (receive only)
+    cad_requests: int = 0
+    cad_clear: int = 0
+    cad_busy: int = 0
+    cad_failed: int = 0
+    cad_skipped: int = 0  # answered "clear" without a CAD, because this modem does not transmit
+    config_accepted: int = 0
+    config_rejected: int = 0
+    unknown_commands: int = 0
+    frame_crc_errors: int = 0
+    last_rssi: float = 0.0
+    last_snr: float = 0.0
+    last_config_error: str = ""  # why the last SET_CONFIG from OpenHop was refused; empty once one fits
+    last_config_request: str = ""  # what OpenHop asked for then
+    last_config_problems: list = dataclasses.field(default_factory=list)  # the same reasons, one by one
+
+    def as_dict(self) -> dict:
+        return dataclasses.asdict(self)
+
+
+def _describe_request(p) -> str:
+    """What OpenHop asked for, for the plugin page."""
+    return (f"{p.frequency / 1e6:.3f} MHz, {p.bandwidth / 1000:g} kHz, SF{p.spreading_factor}, "
+            f"CR 4/{p.coding_rate}, {p.tx_power} dBm")
+
+
+class _Client:
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, authed: bool) -> None:
+        self.reader = reader
+        self.writer = writer
+        self.authed = authed
+        self.configured = False
+        self.outbox: asyncio.Queue[Optional[bytes]] = asyncio.Queue()
+        self.closing = False  # nothing new is queued; what is queued still goes out
+        self.closed = False
+        self.peer = writer.get_extra_info("peername")
+        self.writer_task: Optional[asyncio.Task] = None
+
+    def send(self, data: bytes) -> None:
+        if not self.closing:
+            self.outbox.put_nowait(data)
+
+    async def pump(self) -> None:
+        """Write everything from the outbox in order; only close afterwards."""
+        try:
+            while True:
+                data = await self.outbox.get()
+                if data is None:
+                    break
+                self.writer.write(data)
+                await self.writer.drain()
+        except (ConnectionError, asyncio.CancelledError):
+            pass
+        finally:
+            self.closed = True
+            try:
+                self.writer.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        """Close cleanly: the outbox is written out first."""
+        if self.closing:
+            return
+        self.closing = True
+        self.outbox.put_nowait(None)
+
+
+class ModemServer:
+    """One virtual modem."""
+
+    def __init__(
+        self,
+        radio: RadioSpec,
+        channels: dict[str, ChannelSpec],
+        scheduler: TxScheduler,
+        rx: RxPipeline,
+        backend: RadioBackend,
+        *,
+        host: str = "127.0.0.1",
+        version: str = "oeHoe",
+        controller: Optional[ModemController] = None,
+    ) -> None:
+        self.radio = radio
+        self._channels = channels
+        self._controller = controller
+        self.scheduler = scheduler
+        self.rx = rx
+        self.backend = backend
+        self.host = host
+        self.version = version
+        self.stats = ModemStats()
+        self._client: Optional[_Client] = None
+        self._server: Optional[asyncio.base_events.Server] = None
+        self._started = time.monotonic()
+        self._tx_tasks: set[asyncio.Task] = set()
+        self.cad_params: Optional[CadParams] = None  # from SET_CAD_PARAMS
+
+    # ------------------------------------------------------------------
+
+    @property
+    def primary(self) -> ChannelSpec:
+        """The channel of this modem, with a change from OpenHop that is still waiting."""
+        if self._controller is not None:
+            return self._controller.effective_channel(self.radio.primary_channel)
+        return self._channels[self.radio.primary_channel]
+
+    @property
+    def connected(self) -> bool:
+        return self._client is not None and not self._client.closing
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._on_connect, self.host, self.radio.port)
+        log.info(
+            "Virtual modem '%s' listening on %s:%d (channels: %s)",
+            self.radio.id,
+            self.host,
+            self.radio.port,
+            ", ".join(self.radio.channels),
+        )
+
+    async def stop(self) -> None:
+        if self._client:
+            self._client.close()
+        if self._server:
+            self._server.close()
+            await self._server.wait_closed()
+        for task in list(self._tx_tasks):
+            task.cancel()
+
+    def update_channels(self, channels: dict[str, ChannelSpec]) -> None:
+        self._channels = channels
+
+    # ------------------------------------------------------------------
+    # Received packets to OpenHop
+    # ------------------------------------------------------------------
+
+    def deliver(self, channel: ChannelSpec, frame: RxFrame) -> bool:
+        client = self._client
+        if client is None or client.closing or not client.configured:
+            return False
+        try:
+            payload = fr.pack_rx_packet(frame.payload, frame.rssi, frame.snr)
+        except ValueError:
+            return False
+        client.send(fr.build_frame(fr.CMD_RX_PACKET, payload))
+        self.stats.rx_delivered += 1
+        self.stats.last_rssi = frame.rssi
+        self.stats.last_snr = frame.snr
+        return True
+
+    # ------------------------------------------------------------------
+    # Connection
+    # ------------------------------------------------------------------
+
+    async def _on_connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        client = _Client(reader, writer, authed=not self.radio.token)
+        old = self._client
+        if old is not None and not old.closing:
+            log.info("Modem '%s': new connection from %s replaces %s", self.radio.id, client.peer, old.peer)
+            old.close()
+        self._client = client
+        self.stats.connections += 1
+        client.writer_task = asyncio.create_task(client.pump())
+        sock = writer.get_extra_info("socket")
+        if sock is not None:
+            try:
+                import socket
+
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+        log.info("Modem '%s': OpenHop connected from %s", self.radio.id, client.peer)
+        parser = fr.FrameParser()
+        try:
+            while not client.closing:
+                data = await reader.read(4096)
+                if not data:
+                    break
+                for frame in parser.feed(data):
+                    self._dispatch(client, frame)
+                    if client.closing:
+                        break
+                self.stats.frame_crc_errors = parser.crc_errors
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            client.close()
+            if self._client is client:
+                self._client = None
+            log.info("Modem '%s': connection with %s closed", self.radio.id, client.peer)
+
+    # ------------------------------------------------------------------
+    # Commands
+    # ------------------------------------------------------------------
+
+    def _reply(self, client: _Client, cmd: int, payload: bytes = b"") -> None:
+        client.send(fr.build_frame(cmd, payload))
+
+    def _error(self, client: _Client, code: int) -> None:
+        client.send(fr.build_frame(fr.CMD_ERROR, bytes([code])))
+
+    def _dispatch(self, client: _Client, frame: fr.Frame) -> None:
+        cmd, payload = frame.cmd, frame.payload
+        if not client.authed and cmd != fr.CMD_AUTH:
+            # Like the firmware: with a token, AUTH must be the first command.
+            self._error(client, fr.ERR_UNAUTHORIZED)
+            client.close()
+            return
+
+        if cmd == fr.CMD_AUTH:
+            if not self.radio.token or hmac.compare_digest(payload, self.radio.token.encode()):
+                client.authed = True
+                self._reply(client, fr.CMD_AUTH_OK)
+            else:
+                log.warning("Modem '%s': wrong token from %s", self.radio.id, client.peer)
+                self._error(client, fr.ERR_UNAUTHORIZED)
+                client.close()
+        elif cmd == fr.CMD_PING:
+            self._reply(client, fr.CMD_PONG)
+        elif cmd == fr.CMD_SET_CONFIG:
+            self._handle_set_config(client, payload)
+        elif cmd == fr.CMD_GET_CONFIG:
+            self._reply(client, fr.CMD_CONFIG_RESP, self.current_config().pack())
+        elif cmd == fr.CMD_TX_REQUEST:
+            self._handle_tx(client, payload)
+        elif cmd == fr.CMD_RX_START:
+            # Receiving is already running: the hardware restores it after transmitting.
+            self._reply(client, fr.CMD_RX_STARTED)
+        elif cmd == fr.CMD_CAD_REQUEST:
+            self._handle_cad(client)
+        elif cmd == fr.CMD_SET_CAD_PARAMS:
+            # symNum (RadioLib code) | detPeak | detMin | exitMode, echoed like the firmware.
+            if len(payload) != 4 or payload[0] > 0x04:
+                self._error(client, fr.ERR_INVALID_CONFIG)
+            else:
+                self.cad_params = CadParams(
+                    symbol_code=payload[0], det_peak=payload[1], det_min=payload[2], exit_mode=payload[3])
+                self._reply(client, fr.CMD_CAD_PARAMS_RESP, payload)
+        elif cmd == fr.CMD_STATUS_REQ:
+            self._reply(client, fr.CMD_STATUS_RESP, self._status_payload())
+        elif cmd == fr.CMD_NOISE_REQ:
+            self._reply(client, fr.CMD_NOISE_RESP, fr.pack_noise(self.noise_floor_dbm()))
+        elif cmd == fr.CMD_GET_RF_CAPS:
+            # No AGC or FEM control through this protocol; RX boost where the receiver has it.
+            caps = fr.RF_CAP_RX_BOOSTED_GAIN if self.backend.supports_rx_boost(self.primary) else 0
+            self._reply(client, fr.CMD_RF_CAPS_RESP, struct.pack("<I", caps))
+        elif cmd == fr.CMD_SET_RX_BOOST:
+            self._handle_set_rx_boost(client, payload)
+        elif cmd == fr.CMD_GET_RX_BOOST:
+            ch = self.primary
+            if not self.backend.supports_rx_boost(ch):
+                self._error(client, fr.ERR_UNSUPPORTED)
+            else:
+                state = ch.rx_boost if ch.rx_boost is not None else self.backend.rx_boost_default(ch)
+                self._reply(client, fr.CMD_RX_BOOST_RESP, bytes([1 if state else 0]))
+        elif cmd in (
+            fr.CMD_SET_AGC_INTERVAL,
+            fr.CMD_GET_AGC_INTERVAL,
+            fr.CMD_SET_FEM_STATE,
+            fr.CMD_GET_FEM_STATE,
+            fr.CMD_SET_WIFI,
+            fr.CMD_GET_WIFI,
+            fr.CMD_WIFI_RESET,
+        ):
+            self._error(client, fr.ERR_UNSUPPORTED)
+        elif cmd == fr.CMD_GET_VERSION:
+            self._reply(client, fr.CMD_VERSION_RESP, self.version.encode()[:64])
+        else:
+            self.stats.unknown_commands += 1
+            self._error(client, fr.ERR_INVALID_CMD)
+
+    # ------------------------------------------------------------------
+
+    def current_config(self) -> fr.RadioConfig:
+        p = self.primary.params
+        return fr.RadioConfig(
+            frequency=p.frequency,
+            bandwidth=p.bandwidth,
+            spreading_factor=p.spreading_factor,
+            coding_rate=p.coding_rate,
+            tx_power=p.tx_power,
+            sync_word=p.sync_word,
+            preamble_length=p.preamble_length,
+        )
+
+    def _reject_config(self, client: _Client, problems: list[str]) -> None:
+        self.stats.config_rejected += 1
+        self.stats.last_config_error = "; ".join(problems)
+        self.stats.last_config_problems = list(problems)
+        log.warning(
+            "Modem '%s': OpenHop asks for settings this hardware cannot do (%s); the old settings stay.",
+            self.radio.id,
+            self.stats.last_config_error,
+        )
+        self._error(client, fr.ERR_INVALID_CONFIG)
+
+    def _handle_set_config(self, client: _Client, payload: bytes) -> None:
+        try:
+            cfg = fr.RadioConfig.unpack(payload)
+        except ValueError:
+            self.stats.config_rejected += 1
+            self._error(client, fr.ERR_INVALID_CONFIG)
+            return
+        current = self.primary
+        # The PHY sync word is one byte (0x12 for MeshCore); keep the planned form when it matches.
+        sync_word = current.params.sync_word if (cfg.sync_word & 0xFF) == (current.params.sync_word & 0xFF) else cfg.sync_word
+        params = dataclasses.replace(
+            current.params,
+            frequency=int(cfg.frequency),
+            bandwidth=int(cfg.bandwidth),
+            spreading_factor=int(cfg.spreading_factor),
+            coding_rate=int(cfg.coding_rate),
+            tx_power=int(cfg.tx_power),
+            sync_word=int(sync_word),
+            preamble_length=int(cfg.preamble_length),
+        )
+        if self._controller is None:
+            problems = params.problems() or (["only the planned settings"] if params != current.params else [])
+        else:
+            problems = self._controller.request_change(self.radio.primary_channel, params=params)
+        if problems:
+            self.stats.last_config_request = _describe_request(params)
+            self._reject_config(client, problems)
+            return
+        client.configured = True
+        self.stats.config_accepted += 1
+        self.stats.last_config_error = ""
+        self.stats.last_config_request = ""
+        self.stats.last_config_problems = []
+        self._reply(client, fr.CMD_CONFIG_RESP, payload)
+
+    def _handle_set_rx_boost(self, client: _Client, payload: bytes) -> None:
+        if not self.backend.supports_rx_boost(self.primary):
+            self._error(client, fr.ERR_UNSUPPORTED)
+            return
+        if len(payload) < 1:
+            self._error(client, fr.ERR_INVALID_CONFIG)
+            return
+        wanted = payload[0] != 0
+        problems = (self._controller.request_change(self.radio.primary_channel, rx_boost=wanted)
+                    if self._controller else ["no controller"])
+        if problems:
+            log.warning("Modem '%s': RX boost %s not possible (%s)", self.radio.id, "on" if wanted else "off",
+                        "; ".join(problems))
+            self._error(client, fr.ERR_RADIO_INIT)  # the previous setting stays
+            return
+        self._reply(client, fr.CMD_RX_BOOST_RESP, bytes([1 if wanted else 0]))
+
+    def may_transmit(self) -> bool:
+        """Whether a channel of this modem may transmit (not with receive only, nor with tx: false)."""
+        return any(self._channels[cid].tx_enabled for cid in self.radio.channels if cid in self._channels)
+
+    def _handle_tx(self, client: _Client, payload: bytes) -> None:
+        if not 1 <= len(payload) <= fr.MAX_LORA_PAYLOAD:
+            self._error(client, fr.ERR_PAYLOAD_TOO_BIG)
+            return
+        self.stats.tx_requests += 1
+        if not self.may_transmit():
+            # Nothing reaches the radio. ERR_UNSUPPORTED, not ERR_CHANNEL_BUSY: OpenHop would retry that.
+            self.stats.tx_refused += 1
+            log.warning("Modem '%s': receive only, refused a transmission of %d bytes from OpenHop (%d refused)",
+                        self.radio.id, len(payload), self.stats.tx_refused)
+            self._error(client, fr.ERR_UNSUPPORTED)
+            return
+        order = list(self.radio.channels)
+        origin = self.rx.origin_channel(self.radio.id, payload)
+        if origin in order:
+            order.remove(origin)
+            order.insert(0, origin)
+        future = self.scheduler.submit(order, payload)
+        task = asyncio.create_task(self._answer_tx(client, future))
+        self._tx_tasks.add(task)
+        task.add_done_callback(self._tx_tasks.discard)
+
+    def _handle_cad(self, client: _Client) -> None:
+        self.stats.cad_requests += 1
+        if not self.may_transmit():
+            # No transmission follows, so the receiver keeps listening: "clear" without a CAD.
+            self.stats.cad_skipped += 1
+            self._reply(client, fr.CMD_CAD_RESP, b"\x00")
+            return
+        future = self.scheduler.submit_cad(self.radio.primary_channel, self.cad_params)
+        task = asyncio.create_task(self._answer_cad(client, future))
+        self._tx_tasks.add(task)
+        task.add_done_callback(self._tx_tasks.discard)
+
+    async def _answer_cad(self, client: _Client, future: asyncio.Future) -> None:
+        outcome: CadOutcome = await future
+        if not outcome.enabled:
+            # No CAD on this channel or hardware: the answer is "clear".
+            self.stats.cad_clear += 1
+            self._reply(client, fr.CMD_CAD_RESP, b"\x00")
+        elif outcome.finished:
+            if outcome.detected:
+                self.stats.cad_busy += 1
+            else:
+                self.stats.cad_clear += 1
+            self._reply(client, fr.CMD_CAD_RESP, b"\x01" if outcome.detected else b"\x00")
+        else:
+            # Like the firmware: the CAD did not finish. OpenHop treats this as clear.
+            self.stats.cad_failed += 1
+            self._error(client, fr.ERR_CAD_FAILED)
+
+    async def _answer_tx(self, client: _Client, future: asyncio.Future) -> None:
+        outcome: TxOutcome = await future
+        if outcome.ok:
+            self.stats.tx_done += 1
+            self._reply(client, fr.CMD_TX_DONE, fr.pack_airtime_us(outcome.airtime_ms))
+            return
+        self.stats.tx_failed += 1
+        if outcome.status == TX_BLOCKED:
+            # LBT found the channel busy: OpenHop retries within its own
+            # budget (ERR_CHANNEL_BUSY is feedback, not a failure).
+            self._error(client, fr.ERR_CHANNEL_BUSY)
+        else:
+            self._error(client, fr.ERR_TX_TIMEOUT)
+
+    # ------------------------------------------------------------------
+    # Status
+    # ------------------------------------------------------------------
+
+    def noise_floor_dbm(self) -> float:
+        value = self.backend.noise_floor_dbm(self.radio.primary_channel)
+        if value is None:
+            stats = self.rx.stats.get(self.radio.primary_channel)
+            value = stats.noise_floor_estimate() if stats else None
+        return -99.0 if value is None else float(value)
+
+    def _status_payload(self) -> bytes:
+        crc_errors = sum(self.rx.stats[c].crc_errors for c in self.radio.channels if c in self.rx.stats)
+        state = fr.RADIO_STATE_TX if self.scheduler.in_flight in self.radio.channels else fr.RADIO_STATE_IDLE_RX
+        backend_state = self.backend.status().get("state")
+        if backend_state == "error":
+            state = fr.RADIO_STATE_ERROR
+        return fr.pack_status(
+            uptime_s=int(time.monotonic() - self._started),
+            rx_count=self.stats.rx_delivered,
+            tx_count=self.stats.tx_done,
+            crc_errors=crc_errors,
+            last_rssi=self.stats.last_rssi,
+            last_snr=self.stats.last_snr,
+            noise_floor=self.noise_floor_dbm(),
+            temp_c=self.backend.temperature_c(),
+            radio_state=state,
+        )

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 34 290 94" width="290" height="94" role="img" aria-label="oeHoe">
+  <title>oeHoe</title>
+  <!-- Generated from the mesh owl of the oeHoe enclosure. -->
+  <g fill="#7fc8ff"><circle cx="84" cy="82" r="4"/><circle cx="116" cy="82" r="4"/></g>
+  <polygon points="90.33,101.5 77.67,101.5 67.42,94.05 63.5,82 67.42,69.95 77.67,62.5 90.33,62.5 100,69.53 109.67,62.5 122.33,62.5 132.58,69.95 136.5,82 132.58,94.05 122.33,101.5 109.67,101.5 100,94.47" fill="none" stroke="#7fc8ff" stroke-width="2" stroke-linejoin="miter"/>
+  <g fill="#cfcfd4"><circle cx="62" cy="40" r="3.6"/><circle cx="78" cy="56" r="3.0"/><circle cx="100" cy="50" r="3.0"/><circle cx="122" cy="56" r="3.0"/><circle cx="138" cy="40" r="3.6"/><circle cx="146" cy="82" r="3.0"/><circle cx="128" cy="112" r="3.0"/><circle cx="100" cy="122" r="3.0"/><circle cx="72" cy="112" r="3.0"/><circle cx="54" cy="82" r="3.0"/><circle cx="70" cy="48" r="2"/><circle cx="89" cy="53" r="2"/><circle cx="111" cy="53" r="2"/><circle cx="130" cy="48" r="2"/><circle cx="142" cy="61" r="2"/><circle cx="137" cy="97" r="2"/><circle cx="114" cy="117" r="2"/><circle cx="86" cy="117" r="2"/><circle cx="63" cy="97" r="2"/><circle cx="58" cy="61" r="2"/></g>
+  <g fill="none" stroke="#cfcfd4" stroke-width="3"><circle cx="84" cy="82" r="12.5"/><circle cx="116" cy="82" r="12.5"/></g>
+  <polyline points="96,100 100,106 104,100" fill="none" stroke="#cfcfd4" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="none" stroke="#cfcfd4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="translate(7.64 -282.6) scale(2.4)"><circle cx="69.85" cy="153.3" r="3.7"/><polyline points="87.15,149.6 82.55,149.6 82.55,157 87.15,157"/><line x1="82.55" y1="153.3" x2="85.83" y2="153.3"/><line x1="96.15" y1="157" x2="96.15" y2="146"/><line x1="103.85" y1="157" x2="103.85" y2="146"/><line x1="96.15" y1="151.5" x2="103.85" y2="151.5"/><circle cx="116.55" cy="153.3" r="3.7"/><polyline points="133.85,149.6 129.25,149.6 129.25,157 133.85,157"/><line x1="129.25" y1="153.3" x2="132.53" y2="153.3"/></g>
+</svg>

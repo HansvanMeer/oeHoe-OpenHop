@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# oeHoe configuration: /etc/oehoe/config.yaml
+#
+# One virtual openHop Modem per receiver you switch on. OpenHop gets one
+# radio of type modem_tcp per modem (written by
+# "oehoe-radio apply-openhop-config"). Frequency, bandwidth, SF, CR, TX power
+# and preamble are chosen in OpenHop, per radio: the values below are only
+# start values. oeHoe checks OpenHop's choice against the hardware and keeps
+# it in /var/lib/oehoe/state.json.
+#
+# Check this file with: oehoe-radio check --config /etc/oehoe/config.yaml
+
+board: sensecap_m1          # board profile in oehoe/boards/ (sensecap_m1_915 for the 915 MHz version)
+region: EU868               # a region within the frequency range of the board (default: the board's
+                            # default_region); "oehoe-radio check" lists them. CUSTOM: your own limits.
+# No legal TX power limit: oeHoe sends at the power OpenHop asks for, as far as
+# the TX gain table of the board goes (12-27 dBm on the SenseCAP M1). Keeping within
+# the rules of your country, with your antenna and cable, is up to you.
+
+backend:
+  type: sx1302
+  options: {}               # backend options: DEFAULT_OPTIONS in oehoe/backends/sx1302/backend.py
+
+# Modems. receiver selects the hardware (how many the SenseCAP M1 has):
+#   sx1261    the SX1261 side radio (62.5 to 500 kHz, one SF), 1
+#   multisf   an SX1302 multi-SF chain (125 kHz, all spreading factors at once), 4
+#   lora_std  the SX1302 LoRa standard chain (125, 250 or 500 kHz, one SF), 1
+# At most two modems can be on at the same time: OpenHop repeats between
+# at most two radios. Other modems can stay here with enabled: false.
+# All modems transmit through the SX1302 (one antenna, one transmitter); oeHoe
+# queues the transmissions. Repeating between modems is done by OpenHop.
+# cad: answer OpenHop's CAD requests with a real CAD on the SX1261.
+# energy_threshold: do not transmit when the RSSI on the channel is above this
+#   level (dBm); leave it out for off.
+# rssi_offset_db: correction for differences between receivers (measure it).
+modems:
+  - id: narrow
+    port: 5055              # TCP port on 127.0.0.1 for OpenHop
+    receiver: sx1261
+    channel: E              # letter on the board: A-D multisf, E sx1261, F lora_std; optional
+    frequency: 869618000    # start values: MeshCore EU/UK narrow
+    bandwidth: 62500
+    spreading_factor: 8
+    coding_rate: 8          # 4/8
+    preamble_length: 16
+    tx_power: 14
+    cad: true
+    # enabled: false        # switched off: kept here, not run, its radio taken out of OpenHop
+
+tx:
+  queue_size: 15            # slots per channel
+  ttl_s: 60
+  max_retries: 2            # retries after "dropped"
+  deadline_s: 9.0           # OpenHop waits 10 s for TX_DONE
+
+# The duty cycle is set in OpenHop (Configuration, Duty Cycle), one limit
+# for all radios. EU868: 10 % on 869.4-869.65 MHz (ERC/REC 70-03).
+
+api:
+  enabled: true
+  listen: 127.0.0.1
+  port: 5065                # /api/stats and /api/sensors/<id> for OpenHop's sensor page
+
+# Sensors of the board (listed in the board profile): oeHoe reads them and
+# OpenHop shows them on its sensor page, one sensor each, next to one for oeHoe.
+sensors:
+  enabled: true
+  poll_interval_s: 30
+
+# Extra settings for OpenHop's config.yaml. fabric: only what OpenHop does not
+# have yet, unless you set it here explicitly. With exactly two modems oeHoe
+# fills in OpenHop's fan-out. The random delay before a repeat (delays)
+# is OpenHop's own: set it in OpenHop's web UI.
+openhop:
+  fabric: {}

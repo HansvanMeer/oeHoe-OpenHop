@@ -1,0 +1,195 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Hans van Meer -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>oeHoe</title>
+  <link rel="icon" href="oehoe-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="openhop-theme.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="panel">
+    <h1 class="brand"><img src="oehoe-header.svg" alt="oeHoe" width="142" height="46"></h1>
+    <div class="meta"><strong id="board-name">OpenHop plugin</strong><span id="version"></span></div>
+    <nav>
+      <button data-tab="status" class="active">Status</button>
+      <button data-tab="charts">Charts</button>
+      <button data-tab="settings">Settings</button>
+      <button data-tab="log">Log</button>
+    </nav>
+    <a id="back" class="back" href="/" hidden title="Back to OpenHop">&larr; OpenHop</a>
+  </header>
+
+  <div id="login" class="notice" hidden>
+    Not logged in to OpenHop. <a href="/" target="_blank" rel="noopener">Log in</a>, then reload this page.
+  </div>
+  <div id="error" class="notice error" hidden></div>
+
+  <main>
+    <section id="tab-status">
+      <div class="card">
+        <div id="state"></div>
+        <div class="actions">
+          <button type="button" id="restart" class="danger">Restart oeHoe</button>
+          <span id="restart-note" class="muted"></span>
+        </div>
+      </div>
+      <div id="problems" class="card" hidden></div>
+      <div id="notices" class="card" hidden></div>
+      <div id="gps" class="card" hidden>
+        <h2>GPS</h2>
+        <div id="gps-status"></div>
+        <p id="gps-link" class="muted">Position and details: <a href="/gps" target="_blank" rel="noopener">OpenHop's GPS page</a>.</p>
+      </div>
+      <div id="refused" class="card refused" hidden></div>
+      <div class="card">
+        <h2>Modems</h2>
+        <p id="receive-only" hidden><span class="badge warn">receive only</span> Every transmission is refused.</p>
+        <p id="frame-log-status" class="muted" hidden></p>
+        <p class="muted">Click a row for all counters.</p>
+        <table id="modems">
+          <thead>
+            <tr>
+              <th>Channel</th><th>Modem</th><th>Receiver</th><th>Address</th><th>OpenHop</th><th>Frequency</th>
+              <th>BW</th><th>SF</th>
+              <th>RX</th><th>CRC errors</th><th>TX</th><th>CAD busy</th><th>RSSI / SNR</th><th>Noise floor</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <div id="freqbar-status" class="freqbar" hidden></div>
+      </div>
+      <div class="card">
+        <h2>Hardware</h2>
+        <div id="hardware" class="kv"></div>
+      </div>
+      <div class="card">
+        <h2>Board sensors</h2>
+        <div id="sensors"></div>
+      </div>
+      <div class="card">
+        <h2>Recent events</h2>
+        <ul id="events"></ul>
+      </div>
+    </section>
+
+    <section id="tab-settings" hidden>
+      <form id="settings-form" novalidate>
+        <div class="card">
+          <h2>Board</h2>
+          <label>Board <select name="board" id="board"></select></label>
+          <div id="board-info" class="muted"></div>
+          <label>Region <select name="region" id="region"></select></label>
+          <div id="region-info" class="muted"></div>
+          <div id="custom-bounds" class="grid" hidden>
+            <label>Lowest TX frequency (MHz) <input type="number" name="custom_min" step="0.001"></label>
+            <label>Highest TX frequency (MHz) <input type="number" name="custom_max" step="0.001"></label>
+          </div>
+          <label><input type="checkbox" name="sensors"> Show the board's sensors in OpenHop</label>
+          <label id="gps-row" hidden><input type="checkbox" name="gps"> Use the board's GPS in OpenHop (location and clock)</label>
+        </div>
+
+        <div class="card">
+          <h2>Radios</h2>
+          <p class="muted">Each channel you switch on becomes a radio in OpenHop. Set its frequency, bandwidth, SF, CR,
+            TX power and preamble there.</p>
+          <p id="modem-limit" class="muted"></p>
+          <p id="tx-caps" class="muted"></p>
+          <div id="shared-radio"></div>
+          <div id="freqbar-settings" class="freqbar" hidden></div>
+          <table id="radio-slots">
+            <thead>
+              <tr><th>Channel</th><th>Receiver</th><th>On</th><th>Name in OpenHop</th><th>Port</th>
+                <th>Address</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <p id="openhop-howto" class="muted"></p>
+          <div id="other-modems" class="muted"></div>
+        </div>
+
+        <div class="card">
+          <h2>OpenHop</h2>
+          <label>Radios in OpenHop
+            <select name="openhop_config">
+              <option value="auto">Managed by oeHoe</option>
+              <option value="off">Not touched</option>
+              <option value="restore">Restore OpenHop's own radios (before uninstalling)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="card">
+          <h2>Transmitting</h2>
+          <p class="muted">oeHoe transmits at the power set in OpenHop; staying within the limits of your country is up
+            to you. <span id="power-table"></span></p>
+          <p class="muted">Set the duty cycle in OpenHop (Configuration, Duty Cycle); it applies per radio.
+            <span id="duty-hint"></span></p>
+          <label><input type="checkbox" name="receive_only"> Receive only: refuse every transmission (each one is logged).
+            Also set OpenHop's mode to no_tx.</label>
+        </div>
+
+        <div class="card">
+          <h2>Frame log</h2>
+          <label><input type="checkbox" name="frame_log"> Write a CSV line for every received frame, CRC errors included</label>
+          <p class="muted">To compare nodes frame by frame. File: <code id="frame-log-path">frames.csv</code> in the
+            plugin's data folder.</p>
+        </div>
+
+        <details class="card">
+          <summary>Advanced</summary>
+          <div class="grid">
+            <label>Transmit queue per modem <input type="number" name="tx_queue_size" min="1" max="100"></label>
+            <label>Packet lifetime in the queue (s) <input type="number" name="tx_ttl_s" min="1" step="1"></label>
+            <label>Retries after a drop <input type="number" name="tx_max_retries" min="0" max="10"></label>
+            <label>Deadline per transmission (s) <input type="number" name="tx_deadline_s" min="1" max="10" step="0.5"></label>
+            <label>Sensor interval (s) <input type="number" name="sensor_interval" min="1" step="1"></label>
+            <label>HTTP port for OpenHop's sensors <input type="number" name="api_port" min="1" max="65535"></label>
+            <label>RF centre (MHz; empty: automatic) <input type="number" name="rf_center_mhz" step="0.001"></label>
+          </div>
+        </details>
+
+        <div id="form-errors" class="notice error" hidden></div>
+        <div class="actions">
+          <button type="submit" class="primary">Save and restart</button>
+          <span id="saved" class="muted"></span>
+        </div>
+        <p class="muted">These settings are also in OpenHop: Plugins, oeHoe, Settings.</p>
+      </form>
+    </section>
+
+    <section id="tab-charts" hidden>
+      <div class="card">
+        <div class="chart-controls">
+          <label>Radio <select id="chart-radio"></select></label>
+          <label>Period
+            <select id="chart-hours">
+              <option value="1">last hour</option>
+              <option value="6" selected>last 6 hours</option>
+              <option value="24">last 24 hours</option>
+            </select>
+          </label>
+          <button type="button" id="chart-reload">Reload</button>
+          <span id="chart-note" class="muted"></span>
+        </div>
+        <p class="muted">Per radio: SNR and RSSI of received packets, and CRC errors next to weak packets, from
+          OpenHop's own records. OpenHop shows more per radio under Statistics, RF Health Correlation.</p>
+      </div>
+      <div id="charts"></div>
+    </section>
+
+    <section id="tab-log" hidden>
+      <div class="card">
+        <div class="actions"><button type="button" id="reload-log">Reload</button></div>
+        <pre id="log"></pre>
+      </div>
+    </section>
+  </main>
+  <script src="chart.umd.min.js"></script>
+  <script src="charts.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
