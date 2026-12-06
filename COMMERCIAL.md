@@ -1,6 +1,6 @@
 # Commercial Licensing
 
-oeHoe is released under **noncommercial** licenses (see
+oeHoe-OpenHop is released under **noncommercial** licenses (see
 [LICENSE](LICENSE)):
 
 - **Code** — PolyForm Noncommercial 1.0.0

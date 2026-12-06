@@ -1,6 +1,6 @@
-# oeHoe as a system service
+# oeHoe-OpenHop as a system service
 
-Instead of as a plugin, oeHoe can run as a system service next to OpenHop. The plugin is easier; use the service only when you need it.
+Instead of as a plugin, oeHoe-OpenHop can run as a system service next to OpenHop. The plugin is easier; use the service only when you need it.
 
 Requirements: the 64-bit Raspberry Pi OS (see the README), the official OpenHop installed with its own installer, and no other program that drives the concentrator.
 
@@ -21,13 +21,13 @@ Requirements: the 64-bit Raspberry Pi OS (see the README), the official OpenHop 
    ```
    Reboot instead when the installer asks for it (boot settings for SPI and I2C).
 
-The installer creates the service user `oehoe` (no root, no `sudo`), installs into `/opt/oehoe` with its own virtual environment, and keeps the configuration in `/etc/oehoe` and its data in `/var/lib/oehoe`. The only change to OpenHop is the radio part of `/etc/openhop_repeater/config.yaml` (`radios`, `fabric`, `radio_type`, `modem_tcp` and `radio`) plus oeHoe's own entries under `sensors` (one for oeHoe and one per sensor of the board, shown on OpenHop's sensor page), with a backup in `/var/backups/oehoe`. The random delay before a repeat (`delays`) stays OpenHop's own.
+The installer creates the service user `oehoe` (no root, no `sudo`), installs into `/opt/oehoe` with its own virtual environment, and keeps the configuration in `/etc/oehoe` and its data in `/var/lib/oehoe`. The only change to OpenHop is the radio part of `/etc/openhop_repeater/config.yaml` (`radios`, `fabric`, `radio_type`, `modem_tcp` and `radio`) plus oeHoe-OpenHop's own entries under `sensors` (one for oeHoe-OpenHop and one per sensor of the board, shown on OpenHop's sensor page), with a backup in `/var/backups/oehoe`. The random delay before a repeat (`delays`) stays OpenHop's own.
 
 ## Updating
 
-- **OpenHop:** with OpenHop's own update (`manage.sh upgrade` or the web UI). oeHoe keeps working.
-- **oeHoe as a plugin:** see the README.
-- **oeHoe as a system service:** run the installer again from a newer copy of this repository. `/etc/oehoe/config.yaml` is kept.
+- **OpenHop:** with OpenHop's own update (`manage.sh upgrade` or the web UI). oeHoe-OpenHop keeps working.
+- **oeHoe-OpenHop as a plugin:** see the README.
+- **oeHoe-OpenHop as a system service:** run the installer again from a newer copy of this repository. `/etc/oehoe/config.yaml` is kept.
 
 ## Removing
 

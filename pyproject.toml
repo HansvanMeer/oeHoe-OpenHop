@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "oehoe"
 version = "0.16.12"
-description = "oeHoe: multi-channel LoRa hardware (SX1302/SX1303, SX1262) as radios for OpenHop"
+description = "oeHoe-OpenHop: multi-channel LoRa hardware (SX1302/SX1303, SX1262) as radios for OpenHop"
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0"
 license-files = ["LICENSE", "LICENSES/*"]

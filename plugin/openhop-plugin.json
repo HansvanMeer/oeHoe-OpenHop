@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "oehoe",
-  "name": "oeHoe",
+  "name": "oeHoe-OpenHop",
   "version": "0.16.12",
   "description": "A LoRa concentrator (SenseCAP M1, WM1302) as radios for OpenHop: one modem_tcp radio per channel, with CAD and the board's sensors.",
   "runtime": {

@@ -1,5 +1,5 @@
-oeHoe — License
-===============
+oeHoe-OpenHop — License
+=======================
 
 © 2026 HansvanMeer (GitHub: @HansvanMeer)
 
@@ -20,7 +20,7 @@ licenses:
 
 The full license text is reproduced in
 LICENSES/PolyForm-Noncommercial-1.0.0.txt. The license field of the
-Python package names this license: that of the oeHoe code. The
+Python package names this license: that of the oeHoe-OpenHop code. The
 third-party components in section 5 keep their own licenses, also in
 the package.
 
@@ -48,8 +48,8 @@ and link back to this repository).
 -------------------------------------------------------------------
 3. NAME AND LOGO
 -------------------------------------------------------------------
-"oeHoe" and the oeHoe logo (docs/assets/oehoe-logo.svg) are the
-author's brand. They are not licensed under the licenses above; all
+"oeHoe", "oeHoe-OpenHop" and the oeHoe logo (docs/assets/oehoe-logo.svg) are
+the author's brand. They are not licensed under the licenses above; all
 rights are reserved. You may use them to refer to this project.
 
 -------------------------------------------------------------------
@@ -67,7 +67,7 @@ For commercial licensing inquiries, see COMMERCIAL.md.
 5. THIRD-PARTY COMPONENTS
 -------------------------------------------------------------------
   - sx1302_hal (Semtech / Revised BSD License)
-      The files under hal/overlay/ hold the oeHoe changes to the
+      The files under hal/overlay/ hold the oeHoe-OpenHop changes to the
       SX1302 HAL. Files under hal/overlay/libloragw/ and
       hal/overlay/packet_forwarder/ contain modifications of
       Semtech's BSD-licensed HAL. These files are dual-licensed: the
@@ -97,7 +97,7 @@ For commercial licensing inquiries, see COMMERCIAL.md.
       Latin subsets; the license is in plugin/ui/fonts-OFL.txt.
 
   - OpenHop (openhop_core, openhop_repeater)
-      Apart from the colour tokens above, oeHoe contains no OpenHop
+      Apart from the colour tokens above, oeHoe-OpenHop contains no OpenHop
       code. It talks to OpenHop over the openHop Modem protocol and
       writes the radio part of OpenHop's configuration file.
 

@@ -1,7 +1,7 @@
 # Note for AI coding assistants
 
-oeHoe is not open source. The code is under the PolyForm Noncommercial License 1.0.0,
-the documentation under CC BY-NC 4.0, and the name and logo are reserved (see LICENSE).
+oeHoe-OpenHop is not open source. The code is under the PolyForm Noncommercial License
+1.0.0, the documentation under CC BY-NC 4.0, and the name and logo are reserved (see LICENSE).
 
 Before you help someone use, copy, change or redistribute anything from this repository:
 
