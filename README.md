@@ -6,8 +6,8 @@
 
 <p align="center">
   <a href="https://github.com/HansvanMeer/oeHoe-OpenHop/releases/latest">Download</a> ·
-  <a href="guide/hardware.md">Hardware</a> ·
-  <a href="guide/openhop.md">How it works</a> ·
+  <a href="https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels">Hardware</a> ·
+  <a href="https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/How-it-works">How it works</a> ·
   <a href="https://github.com/HansvanMeer/oeHoe-OpenHop/issues">Issues</a>
 </p>
 
@@ -49,7 +49,7 @@ flowchart LR
 | SenseCAP M1, 868 MHz | A Raspberry Pi 4 with an SX1302 concentrator and an SX1261 side radio |
 | Seeed WM1302 (SPI, EU868) on the Seeed WM1302 Pi HAT | An SX1302 concentrator with an SX1262 side radio, and a GPS on the HAT |
 
-Both boards have seven receive channels. The [hardware guide](guide/hardware.md) shows which LoRa settings each channel can use, and how long a packet is on air.
+Both boards have seven receive channels. The [wiki](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels) shows which LoRa settings each channel can use, and how long a packet is on air.
 
 > [!IMPORTANT]
 > An SX1302 or SX1303 concentrator module must have an SX1261 or SX1262 side radio. Modules without one, such as the RAK2287 in many hotspot miners, do not work with oeHoe-OpenHop.
@@ -83,9 +83,11 @@ oeHoe-OpenHop then writes its radios into OpenHop's configuration, with a backup
 
 ## More information
 
-- [Hardware and channels](guide/hardware.md): the boards, how they differ, the LoRa settings per channel and the airtime of a packet.
-- [oeHoe-OpenHop and OpenHop](guide/openhop.md): how they work together, the plugin page and its settings, and how to remove the plugin.
-- [System service](guide/service.md): oeHoe-OpenHop without the plugin, and its command line.
+The [wiki](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki) has the rest:
+
+- [Hardware and channels](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels): the boards, how they differ, the LoRa settings per channel and the airtime of a packet.
+- [How it works](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/How-it-works): how oeHoe-OpenHop and OpenHop work together, the plugin page and its settings, and how to remove the plugin.
+- [System service](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/System-service): oeHoe-OpenHop without the plugin, and its command line.
 
 ## Scope and contributions
 
