@@ -154,7 +154,9 @@ class AddonConfig:
     # for this long while another receiver did (0 = off).
     rx_silence_warn_s: float = 1800.0
     # A receiver that can stop on its own (the SX1261) and got no frame at all for this long, not
-    # even with a CRC error, is set up again with a CAD (0 = off).
+    # even with a CRC error, is set up again with a CAD (0 = off). A transmission or a CAD on any
+    # channel counts as set up again too. If it then stays silent, the wait doubles after each
+    # attempt, up to an hour; a frame brings it back to this.
     rx_watchdog_s: float = 300.0
     openhop: dict[str, Any] = dataclasses.field(default_factory=dict)
     # Where the settings from OpenHop are kept; "" = not kept (tests).

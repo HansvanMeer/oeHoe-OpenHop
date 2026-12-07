@@ -29,6 +29,19 @@ log = logging.getLogger("oehoe")
 # together this long after the last one.
 APPLY_DELAY_S = 1.5
 
+# The RX watchdog waits longer on a channel where nothing arrives: after each attempt that brings
+# no frame the wait doubles, up to this (or rx_watchdog_s, when that is longer).
+RX_WATCHDOG_MAX_S = 3600.0
+
+
+def _duration(seconds: float) -> str:
+    """A duration for a message: seconds below 2 minutes, minutes below 2 hours, then hours."""
+    if seconds < 120:
+        return f"{int(seconds)} s"
+    if seconds < 7200:
+        return f"{int(seconds // 60)} minutes"
+    return f"{int(seconds // 3600)} hours"
+
 
 def _needs_restart(old: ChannelSpec, new: ChannelSpec) -> bool:
     """Does the receiving side change? TX power and preamble go with each packet."""
@@ -123,6 +136,7 @@ class Addon:
         self._rx_channel_silent: set[str] = set()  # receivers with a standing silence warning
         self._rx_watchdog_task: Optional[asyncio.Task] = None
         self._rx_rearmed_at: dict[str, float] = {}
+        self._rx_rearm_wait: dict[str, float] = {}  # the wait after the last attempt, per channel
         self.started_wall: Optional[float] = None
         self.api = None
         self.started_at: Optional[float] = None
@@ -345,27 +359,50 @@ class Addon:
 
     async def check_rx_watchdog(self, now: Optional[float] = None) -> list[str]:
         """Set up again the receivers that got no frame at all for ``rx_watchdog_s`` (not even
-        with a CRC error), with a CAD. Returns the channels that got one."""
+        with a CRC error), with a CAD. Returns the channels that got one.
+
+        Every transmission and every CAD on the hardware, on any channel, already sets the side
+        radio up again (lora_pkt_fwd stops its RX for each transmission and resets it after each
+        CAD), so the wait counts from the last of those too: on a node that transmits, the watchdog
+        only steps in when that has stopped as well.
+
+        On a channel where nothing arrives (no traffic with its settings, or a receiver that the
+        CAD does not bring back) another attempt every ``rx_watchdog_s`` only fills the log: after
+        each attempt without a frame since, the wait doubles, up to ``RX_WATCHDOG_MAX_S``. The
+        first frame brings it back to ``rx_watchdog_s``. Only the first attempt of a silence is a
+        warning; the ones after it are info."""
         now = time.time() if now is None else now
+        base = self.cfg.rx_watchdog_s
+        set_up = self.scheduler.last_tx_or_cad_at() or 0.0
         done = []
         for cid in self.backend.rx_watchdog_channels(list(self.channels.values())):
             st = self.rx.stats.get(cid)
             if st is None:
                 continue
-            since = max(st.last_frame_at or 0.0, self._rx_rearmed_at.get(cid, 0.0), self.started_wall or now)
-            if now - since < self.cfg.rx_watchdog_s:
+            last_frame = st.last_frame_at or 0.0
+            rearmed = self._rx_rearmed_at.get(cid)
+            if rearmed is not None and last_frame > rearmed:
+                # a frame after the last attempt: the receiver works, back to the normal wait
+                del self._rx_rearmed_at[cid]
+                self._rx_rearm_wait.pop(cid, None)
+                rearmed = None
+            wait = self._rx_rearm_wait.get(cid, base)
+            if now - max(last_frame, rearmed or 0.0, set_up, self.started_wall or now) < wait:
                 continue
+            next_wait = min(wait * 2, max(RX_WATCHDOG_MAX_S, base))
             self._rx_rearmed_at[cid] = now
+            self._rx_rearm_wait[cid] = next_wait
             st.rearms += 1
             state = " | ".join(self.backend.rx_diagnostics()) or "no lines"  # before the CAD changes it
             outcome = await self.scheduler.submit_cad(cid)
             radio = self.cfg.radio_for_channel(cid)
             label = (radio.label if radio else "") or cid
+            silent_for = now - max(last_frame, self.started_wall or now)
             self._on_event(HealthEvent(
-                "rx_rearm", "warning",
-                f"channel {label} received nothing for {int(now - since)} s, not even a CRC error: its receiver "
+                "rx_rearm", "warning" if rearmed is None else "info",
+                f"channel {label} received nothing for {_duration(silent_for)}, not even a CRC error: its receiver "
                 f"was set up again with a CAD ({outcome.reason}, {'once' if st.rearms == 1 else f'{st.rearms} times'}); "
-                f"last state: {state}"))
+                f"if it stays silent, again in {_duration(next_wait)}; last state: {state}"))
             done.append(cid)
         return done
 
@@ -427,11 +464,10 @@ class Addon:
             if not others:
                 continue  # all receivers are quiet: check_rx_silence reports that
             self._rx_channel_silent.add(cid)
-            duration = f"{int(silent_for)} s" if silent_for < 120 else f"{int(silent_for // 60)} minutes"
             p = self.channels[cid].params
             self._on_event(HealthEvent(
                 "rx_channel_silence", "warning",
-                f"channel {label(cid)} received nothing for {duration}, not even "
+                f"channel {label(cid)} received nothing for {_duration(silent_for)}, not even "
                 f"a CRC error, while channel {', '.join(others)} did: nothing arrives with its settings "
                 f"({p.frequency / 1e6:.3f} MHz, {p.bandwidth / 1000:g} kHz, SF{p.spreading_factor}), "
                 f"or this receiver is deaf"))

@@ -102,6 +102,7 @@ class ChannelStats:
     cad_late: int = 0  # could not start within cad_deadline_s: answered as busy
     airtime_ms_total: float = 0.0
     last_tx_at: Optional[float] = None
+    last_cad_at: Optional[float] = None  # the last CAD that ran on the hardware and finished (clear or busy)
 
     def as_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -183,6 +184,11 @@ class TxScheduler:
         for ch in channels:
             if ch.id in self._channels:
                 self._channels[ch.id] = ch
+
+    def last_tx_or_cad_at(self) -> Optional[float]:
+        """Wall time of the last transmission or finished hardware CAD, on any channel."""
+        times = [t for st in self.stats.values() for t in (st.last_tx_at, st.last_cad_at) if t]
+        return max(times) if times else None
 
     def pending(self, channel_id: Optional[str] = None) -> int:
         if channel_id is not None:
@@ -356,6 +362,8 @@ class TxScheduler:
                      ch.id, self._clock() - job.enqueued_at)
             return CadOutcome(enabled=True, detected=True, reason="busy_own_tx")
         outcome = await self.backend.cad(ch, job.cad_params)
+        if outcome.enabled and outcome.reason in ("clear", "busy"):
+            stats.last_cad_at = time.time()
         if not outcome.enabled:
             stats.cad_skipped += 1
         elif outcome.reason in CAD_FAILED_REASONS or not outcome.finished:

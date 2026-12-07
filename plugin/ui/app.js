@@ -23,6 +23,7 @@ const LABELS = {
   cad_requests: "CAD requests", cad_clear: "CAD clear", cad_busy: "CAD busy", cad_failed: "CAD failed",
   cad_late: "CAD late (own transmitter busy)", cad_skipped: "CAD skipped", enqueued: "queued",
   priority_sent: "sent first (ACK)", errors: "errors", airtime_ms_total: "airtime (ms)", last_tx_at: "last sent",
+  last_cad_at: "last CAD",
 };
 
 let settings = null; // the last config.json read
@@ -382,7 +383,8 @@ function renderHardware(rt) {
       : h.restarts_last_hour + " in the last hour, " + h.restart_total + " in total"],
     ["Last restart reason", h.last_restart_reason || undefined],
     ["RF centre", h.rf_center_hz ? fmtMHz(h.rf_center_hz) + centreDistances(rt) : undefined],
-    ["Channel E (SX1261)", (rt.modems || []).some((m) => m.receiver === "sx1261") && h.sx1261 ? sideRadioText(h.sx1261) : undefined],
+    ["Channel E (" + (bi.side_radio || "SX1261") + ")",
+      (rt.modems || []).some((m) => m.receiver === "sx1261") && h.sx1261 ? sideRadioText(h.sx1261) : undefined],
     ["Channel G (radio B)", (rt.modems || []).some((m) => m.receiver === "radio_b") ? radioBText(h) : undefined],
     ["Late TX acks", h.late_tx_acks],
     ["Packets on no channel", h.rx_unmatched],
@@ -525,6 +527,14 @@ const BANDWIDTHS = {
 let presets = null; // OpenHop's radio presets (GET /api/radio_presets)
 
 const boardById = (id) => ((runtime || {}).boards || []).find((b) => b.id === id) || null;
+// The chip of the side radio (channel E) on a board: an SX1261 or an SX1262.
+function sideRadioOf(boardId) {
+  const info = (runtime || {}).board_info || {};
+  return (boardById(boardId) || {}).side_radio || (info.id === boardId ? info.side_radio : null) || "SX1261";
+}
+function receiverLabel(receiver, sideRadio) {
+  return receiver === "sx1261" ? sideRadio + " side radio" : RECEIVERS[receiver] || "";
+}
 // OpenHop repeats between at most this many radios; the plugin reports the limit in runtime.json.
 const maxActive = () => (runtime || {}).max_active_modems || 2;
 const modemsOn = () => [...document.querySelectorAll("#radio-slots input[name=enabled]")].filter((b) => b.checked).length;
@@ -608,7 +618,7 @@ function capsText(receiver) {
   return s;
 }
 
-function slotRows(slot, m, host, order) {
+function slotRows(slot, m, host, order, sideRadio) {
   const tr = el("tr", null, "slot");
   tr.dataset.order = String(order); // config order: the first modem stays OpenHop's first radio
   tr.dataset.channel = slot.channel;
@@ -653,7 +663,7 @@ function slotRows(slot, m, host, order) {
   advBtn.type = "button";
   const cell = (child) => { const td = el("td"); td.append(child); return td; };
   const recv = el("td");
-  recv.append(el("div", slot.receiver), el("div", RECEIVERS[slot.receiver] || "", "muted small"),
+  recv.append(el("div", slot.receiver), el("div", receiverLabel(slot.receiver, sideRadio), "muted small"),
     el("div", capsText(slot.receiver), "muted small"));
   tr.append(el("td", slot.channel), recv, cell(on), cell(id), cell(port), address, cell(advBtn));
   showAddress();
@@ -697,7 +707,7 @@ function renderSlots(cfg) {
   const orderOf = new Map((cfg.modems || []).map((m, i) => [m, i]));
   slots.forEach((slot, i) => {
     const m = taken.get(slot.channel);
-    body.append(...slotRows(slot, m, host, m && orderOf.has(m) ? orderOf.get(m) : 1000 + i));
+    body.append(...slotRows(slot, m, host, m && orderOf.has(m) ? orderOf.get(m) : 1000 + i, sideRadioOf(cfg.board)));
   });
   $("#other-modems").textContent = unplacedModems.length
     ? "Kept, but no channel for it on this board: " + unplacedModems.map((m) => m.id + " (" + m.receiver + ")").join(", ")

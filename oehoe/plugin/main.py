@@ -392,7 +392,9 @@ def available_boards() -> list[dict[str, Any]]:
         except Exception:  # pragma: no cover - a broken profile must not stop the page
             continue
         allowed = board_regions(board)
+        side = board.get("sx1261") if isinstance(board.get("sx1261"), dict) else {}
         out.append({"id": name, "name": board.get("name", name), "regions": allowed,
+                    "side_radio": side.get("chip", "SX1261") if side.get("present", True) else None,
                     "default_region": board.get("default_region") or (allowed[0] if allowed else None),
                     "frequency_range_hz": board.get("frequency_range_hz"),
                     "gps": board_gps_source(board) is not None,
