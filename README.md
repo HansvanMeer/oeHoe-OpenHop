@@ -85,6 +85,7 @@ oeHoe-OpenHop then writes its radios into OpenHop's configuration, with a backup
 
 The [wiki](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki) has the rest:
 
+- [Before you install](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Before-you-install): what the plugin needs, changes, runs and sends.
 - [Hardware and channels](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels): the boards, how they differ, the LoRa settings per channel and the airtime of a packet.
 - [How it works](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/How-it-works): how oeHoe-OpenHop and OpenHop work together, the plugin page and its settings, and how to remove the plugin.
 - [System service](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/System-service): oeHoe-OpenHop without the plugin, and its command line.
