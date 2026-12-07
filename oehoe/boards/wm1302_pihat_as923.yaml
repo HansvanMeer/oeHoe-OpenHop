@@ -1,0 +1,133 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# DRAFT board profile: Seeed Wio-WM1302 LoRaWAN Gateway Module (SPI, AS923, with the SX1262
+# side radio) on the Seeed WM1302 Raspberry Pi Hat (SKU 113100022), on a Raspberry Pi 3, 4 or 5.
+#
+# A copy of wm1302_pihat.yaml with the frequency range of the AS923 module, 920-923 MHz
+# according to the vendor's specification. TODO: check that range on the hardware.
+#
+# From the schematic of the Hat (v1.0), the pinout of the module and the vendor's
+# setup, which uses Semtech's reference configuration unchanged. Not run on the
+# hardware yet: the lines marked TODO are checked at the first start.
+#
+# Checked on the Hat and EU868 module on a Pi 4 (Raspberry Pi OS trixie, 05-12-2026):
+# - the side radio answers on CE1 (GPIO7, /dev/spidev0.1), as on the SenseCAP M1. The
+#   schematic of Hat v1.0 shows GPIO6; for a Hat that answers only there, set
+#   spi.sx1261_cs_gpio: 6 and "oehoe-plugin setup" adds dtoverlay=spi0-2cs,cs1_pin=6;
+# - GPIO18 is the BUSY output of the side radio, not a power enable: the Hat has no
+#   power switch (the 3.3 V of the module is always on), so the scripts never drive it;
+# - the temperature sensor is an STTS751 at 0x39.
+
+id: wm1302_pihat_as923
+name: Seeed WM1302 on Raspberry Pi Hat (AS923, 920-923 MHz, draft)
+backend: sx1302
+concentrator: SX1302
+
+# The AS923 module: 920-923 MHz. AS923-2 lies within that range; of AS923-1 (Japan, for
+# example) only the part up to 923 MHz is in it, so its usual 923.2 MHz is not.
+frequency_range_hz: [920000000, 923000000]
+default_region: AS923-2
+
+spi:
+  sx1302: /dev/spidev0.0      # CE0 (GPIO8), module pin 51
+  sx1261: /dev/spidev0.1      # CE1 (GPIO7), module pin 25
+  speed_hz: 4000000           # fixed in the HAL overlay (loragw_spi.h SPI_SPEED); informative
+
+# sysfs GPIO. Number = base + BCM pin; "auto": the base of this Pi's own GPIO
+# controller (512 on a Pi 3 or 4 with kernel 6.6 or newer, 571 on a Pi 5).
+gpio:
+  sysfs_root: /sys/class/gpio
+  sysfs_base: auto
+  sx1302_reset: {bcm: 17, active_low: false}   # module pin 22, pulsed 1 then 0
+  power_enable: null                           # none: the module's 3.3 V is always on
+  sx1261_reset: {bcm: 5, active_low: true}     # module pin 10, pulsed 0 then 1 (also by the HAL after every CAD)
+  ad5338r_reset: null                          # no AD5338R on this module; GPIO13 is free
+  sx1261_busy: {bcm: 18}                       # module pin 8: BUSY of the side radio, an input of the Pi
+
+reset:
+  tcxo_warmup_s: 0.5
+  power_cycle_drain_s: 3            # no power switch: the resets are held this long instead
+  deep_reset_drain_s: 15
+  deep_reset_default_drain_s: 60
+
+# An STTS751 at 0x39 (product ID 0x00, manufacturer 0x53), checked on 05-12-2026.
+# The Hat also has an ATECC608B on this bus (it only answers when woken).
+temperature_sensor:
+  type: STTS751
+  i2c_bus: /dev/i2c-1               # GPIO2 and GPIO3, module pins 32 and 30
+  i2c_addresses: [0x39, 0x3B, 0x38]
+  file: /tmp/concentrator_temp
+
+board_conf:
+  clksrc: 0                         # as in the vendor's configuration
+  full_duplex: false
+  antenna_gain: 0
+
+radios:
+  radio_0:                          # RF0: RX and TX (one U.FL antenna connector, RFIO)
+    type: SX1250
+    rssi_offset: -215.4             # Semtech's calibration, which Seeed uses too; not checked against a reference
+    rssi_tcomp: {coeff_a: 0, coeff_b: 0, coeff_c: 20.41, coeff_d: 2162.56, coeff_e: 0}
+    tx_enable: true
+  radio_1:
+    type: SX1250
+    rssi_offset: -215.4
+    rssi_tcomp: {coeff_a: 0, coeff_b: 0, coeff_c: 20.41, coeff_d: 2162.56, coeff_e: 0}
+    tx_enable: false
+
+fem:
+  type: unknown                     # not documented for the AS923 module
+  rf_chain: 0
+
+# Semtech reference TX gain LUT for SX1250 (the same for every band), as the vendor uses
+# it: 12 to 27 dBm. The module is specified up to 26 dBm at 3.3 V. TODO: check the power per step
+# at the first start (a wrong table can damage the PA).
+tx_gain_lut:
+  - {rf_power: 12, pa_gain: 0, pwr_idx: 15}
+  - {rf_power: 13, pa_gain: 0, pwr_idx: 16}
+  - {rf_power: 14, pa_gain: 0, pwr_idx: 17}
+  - {rf_power: 15, pa_gain: 0, pwr_idx: 19}
+  - {rf_power: 16, pa_gain: 0, pwr_idx: 20}
+  - {rf_power: 17, pa_gain: 0, pwr_idx: 22}
+  - {rf_power: 18, pa_gain: 1, pwr_idx: 1}
+  - {rf_power: 19, pa_gain: 1, pwr_idx: 2}
+  - {rf_power: 20, pa_gain: 1, pwr_idx: 3}
+  - {rf_power: 21, pa_gain: 1, pwr_idx: 4}
+  - {rf_power: 22, pa_gain: 1, pwr_idx: 5}
+  - {rf_power: 23, pa_gain: 1, pwr_idx: 6}
+  - {rf_power: 24, pa_gain: 1, pwr_idx: 7}
+  - {rf_power: 25, pa_gain: 1, pwr_idx: 9}
+  - {rf_power: 26, pa_gain: 1, pwr_idx: 11}
+  - {rf_power: 27, pa_gain: 1, pwr_idx: 14}
+
+sx1261:
+  present: true                     # the AS923 SPI module is sold with the SX1262
+  chip: SX1262                      # same receiver as the SX1261; the PRAM patch loads and CAD works (checked 05-12-2026)
+  rx_boost_default: true
+  tcxo: false                       # crystal: RX on channel E and CAD work this way (checked 05-12-2026)
+
+# Correction per receiver (dB), added to every RSSI and noise floor before OpenHop sees them, so that
+# all receivers are on the scale of the SX1302 (which the HAL calibrates with radio_N.rssi_offset).
+# Measured on the EU868 module (the SX1262 read 3.9 dB higher than the SX1302 on the same packets,
+# 05-12-2026); assumed the same for this variant, which has the same design with other filters.
+rssi_offsets_db:
+  multisf: 0
+  lora_std: 0
+  sx1261: -4
+
+# GPS on the Hat: a Quectel L76KB on the UART (GPIO14 and GPIO15, NMEA at 9600 baud).
+# OpenHop reads it itself (gps: in its configuration), for the location and to keep the
+# clock of the Pi right; oeHoe switches that on (setting "gps") and "oehoe-plugin setup"
+# frees the UART (enable_uart=1, no serial console, the user in group dialout).
+# Its 1PPS goes to the module (pin 19), not to the Pi, so the time from the GPS is good
+# to a few hundred milliseconds. GPIO25 high holds it in reset and GPIO12 high puts it
+# in standby (both through a MOSFET); oeHoe never drives them.
+gps:
+  type: L76K
+  device: /dev/serial0
+  baud_rate: 9600
+
+sensors:
+  - id: concentrator
+    type: concentrator_temperature
+    label: concentrator

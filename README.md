@@ -11,7 +11,7 @@
   <a href="https://github.com/HansvanMeer/oeHoe-OpenHop/issues">Issues</a>
 </p>
 
-oeHoe-OpenHop is a plugin for [OpenHop](https://github.com/openhop-dev/openhop_repeater). It lets the official, unmodified OpenHop use multi-channel LoRa hardware, such as a board with an SX1302 concentrator: every channel you switch on appears in OpenHop as a radio of its own, an openHop TCP modem.
+oeHoe-OpenHop is a plugin for [OpenHop](https://github.com/openhop-dev/openhop_repeater). It lets the official, unmodified OpenHop use multi-channel LoRa hardware: every channel you switch on appears in OpenHop as a radio of its own, an openHop TCP modem. Among others, it works with SX1302 and SX1303 concentrator modules that have an SX1261 or SX1262 side radio.
 
 oeHoe-OpenHop uses what OpenHop already offers wherever it can. OpenHop chooses the radio settings, sets the duty cycle, repeats between radios, shows the sensors and reads the GPS. oeHoe-OpenHop drives the hardware and adds only what OpenHop cannot do itself.
 
@@ -51,6 +51,8 @@ flowchart LR
 
 Both boards have seven receive channels. The [wiki](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels) shows which LoRa settings each channel can use, and how long a packet is on air.
 
+Not tested yet, but they should work: the SenseCAP M1 for 915 MHz, and the Seeed WM1302 (SPI) for US915 or AS923 with an SX1262 side radio. See [Not tested yet](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels#not-tested-yet) on the wiki.
+
 > [!IMPORTANT]
 > An SX1302 or SX1303 concentrator module must have an SX1261 or SX1262 side radio. Modules without one, such as the RAK2287 in many hotspot miners, do not work with oeHoe-OpenHop.
 
@@ -58,7 +60,7 @@ Both boards have seven receive channels. The [wiki](https://github.com/HansvanMe
 
 - A Raspberry Pi with the **64-bit** Raspberry Pi OS. Tested: Raspberry Pi OS trixie, 64-bit and headless, on a Raspberry Pi 4. Not tested yet: a Raspberry Pi 3B.
 - One of the boards above.
-- OpenHop, installed with its own installer.
+- OpenHop 1.1.5 or newer, installed with its own installer.
 
 > [!IMPORTANT]
 > The plugin only runs on the 64-bit Raspberry Pi OS. Check it with `dpkg --print-architecture`: it must say `arm64`. `uname -m` is not enough, because the 32-bit system can run a 64-bit kernel.

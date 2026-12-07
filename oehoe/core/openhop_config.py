@@ -140,7 +140,7 @@ def remove_oehoe_sensors(config: dict[str, Any]) -> None:
 
 
 def _fan_out(fabric: dict[str, Any], radio_count: int, overrides: dict[str, Any]) -> None:
-    """Fan-out of OpenHop (dev branch): send a repeat on both radios.
+    """Fan-out of OpenHop (1.1.5 and newer): send a repeat on both radios.
 
     OpenHop defines it only for exactly two radios with ``tx_mode: bridge``
     (``repeat_on_ingress``: also on the radio it came in on; ``origin_tx: all``:
