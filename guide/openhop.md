@@ -31,7 +31,7 @@ OpenHop does what it can do itself, and oeHoe-OpenHop does not do it a second ti
 - **62.5 kHz channels**, received through the side radio or radio B.
 - **Receive side:** CRC counting with SNR bands, dropping a frame that two demodulators read out (byte for byte the same), an RSSI offset per receiver and RX boost. Repeats by neighbours and echoes of the node's own packets go to OpenHop, which recognises its own echo and learns paths and neighbour links from the copies.
 - **Regions of the world:** 30 regions (LoRaWAN Regional Parameters and the national bands Meshtastic keeps) and CUSTOM; a board allows every region within its frequency range. Which frequencies a channel may transmit on follows from the region.
-- **Health:** systemd watchdog, a warning on long silence on the receive side, counters and temperature on a small HTTP API. The LoRa receiver of the side radio is watched: when it is found out of RX it is started again at once, and when it gets no frame at all for 5 minutes it is set up again with a CAD, with its last state in the log.
+- **Health:** systemd watchdog, a warning on long silence on the receive side (also for a single receiver that hears nothing while another one does), counters and temperature on a small HTTP API. The LoRa receiver of the side radio is watched: when it is found out of RX it is started again at once, and when it gets no frame at all for 5 minutes it is set up again with a CAD, with its last state in the log.
 
 `lora_pkt_fwd` and the SX1302 HAL carry the oeHoe-OpenHop overlay: CAD on request and the energy threshold on the side radio, feedback after every transmission and fixes (`hal/`). The plugin brings them ready-built; the system service builds them from source during installation.
 

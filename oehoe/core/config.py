@@ -150,7 +150,9 @@ class AddonConfig:
     tx: TxSettings = TxSettings()
     api: ApiSettings = ApiSettings()
     dedup_window_s: float = 0.5  # the same frame, byte for byte, read out by two demodulators
-    rx_silence_warn_s: float = 1800.0  # warn when no packet arrived for this long (0 = off)
+    # Warn when no packet arrived for this long, and for each receiver that got no frame at all
+    # for this long while another receiver did (0 = off).
+    rx_silence_warn_s: float = 1800.0
     # A receiver that can stop on its own (the SX1261) and got no frame at all for this long, not
     # even with a CRC error, is set up again with a CAD (0 = off).
     rx_watchdog_s: float = 300.0

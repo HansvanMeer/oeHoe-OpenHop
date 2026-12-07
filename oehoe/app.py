@@ -120,6 +120,7 @@ class Addon:
         self.event_counts: collections.Counter[str] = collections.Counter()
         self._rx_silence_task: Optional[asyncio.Task] = None
         self._rx_silence_warned = False
+        self._rx_channel_silent: set[str] = set()  # receivers with a standing silence warning
         self._rx_watchdog_task: Optional[asyncio.Task] = None
         self._rx_rearmed_at: dict[str, float] = {}
         self.started_wall: Optional[float] = None
@@ -389,10 +390,59 @@ class Addon:
             self._rx_silence_warned = False
             self._on_event(HealthEvent("rx_resumed", "info", "packets are being received again"))
 
+    def check_rx_channel_silence(self, now: Optional[float] = None) -> list[str]:
+        """Raise one warning for each receiver that got no frame at all for ``rx_silence_warn_s``
+        (not even with a CRC error) while another receiver did.
+
+        ``check_rx_silence`` looks at all receivers together, so one deaf receiver goes unnoticed
+        as long as another one still receives. Only receivers with a virtual modem are watched,
+        and only when there are at least two. Returns the channels that got a warning now."""
+        now = time.time() if now is None else now
+        limit = self.cfg.rx_silence_warn_s
+        watched = [cid for cid in self.channels if self.cfg.radio_for_channel(cid) is not None]
+        if limit <= 0 or len(watched) < 2:
+            return []
+        start = self.started_wall or now
+
+        def last_frame(cid: str) -> Optional[float]:
+            st = self.rx.stats.get(cid)
+            return st.last_frame_at if st is not None else None
+
+        def label(cid: str) -> str:
+            radio = self.cfg.radio_for_channel(cid)
+            return (radio.label if radio else "") or cid
+
+        warned = []
+        for cid in watched:
+            silent_for = now - max(last_frame(cid) or 0.0, start)
+            if silent_for < limit:
+                if cid in self._rx_channel_silent:
+                    self._rx_channel_silent.discard(cid)
+                    self._on_event(HealthEvent("rx_channel_resumed", "info", f"channel {label(cid)} receives again"))
+                continue
+            if cid in self._rx_channel_silent:
+                continue
+            others = [label(o) for o in watched
+                      if o != cid and last_frame(o) is not None and now - last_frame(o) < limit]
+            if not others:
+                continue  # all receivers are quiet: check_rx_silence reports that
+            self._rx_channel_silent.add(cid)
+            duration = f"{int(silent_for)} s" if silent_for < 120 else f"{int(silent_for // 60)} minutes"
+            p = self.channels[cid].params
+            self._on_event(HealthEvent(
+                "rx_channel_silence", "warning",
+                f"channel {label(cid)} received nothing for {duration}, not even "
+                f"a CRC error, while channel {', '.join(others)} did: nothing arrives with its settings "
+                f"({p.frequency / 1e6:.3f} MHz, {p.bandwidth / 1000:g} kHz, SF{p.spreading_factor}), "
+                f"or this receiver is deaf"))
+            warned.append(cid)
+        return warned
+
     async def _rx_silence_monitor(self) -> None:
         while True:
             await asyncio.sleep(60)
             self.check_rx_silence()
+            self.check_rx_channel_silence()
 
     async def _systemd_watchdog(self) -> None:
         usec = os.environ.get("WATCHDOG_USEC")

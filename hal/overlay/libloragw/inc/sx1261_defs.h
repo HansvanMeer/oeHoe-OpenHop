@@ -85,6 +85,7 @@ typedef enum {
     SX1261_SET_REGULATORMODE        = 0x96,
     SX1261_SET_FS                   = 0xC1,
     SX1261_GET_DEVICE_ERRORS        = 0x17,
+    SX1261_CLR_DEVICE_ERRORS        = 0x07, /* oeHoe: ClearDeviceErrors */
     /* CAD (Channel Activity Detection) */
     SX1261_SET_CAD                  = 0xC5,
     SX1261_SET_CAD_PARAMS           = 0x88

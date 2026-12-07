@@ -30,6 +30,10 @@ Notes:
 - ``SX130x_conf.gpio_paths`` comes from the board profile; a line the board
   does not have (``power_enable: null``, for example) gets the path ``none``,
   which the HAL keeps but never opens;
+- no ``fine_timestamp`` (and not the old ``precision_timestamp``, which
+  lora_pkt_fwd never read): ``sx1302_arb_start()`` in the HAL overlay sets
+  the double demodulation for operation without fine timestamping, and an
+  SX1302 (not an SX1303) cannot start with it;
 - ``capture_conf`` is always written (disabled unless asked for), so that
   lora_pkt_fwd does not fall back to ``capture_conf.json`` in its work directory;
 - ``cad_enabled`` per channel comes from ``ChannelSpec.cad_enabled`` and is
@@ -741,7 +745,6 @@ def generate_hal_config(
             "antenna_gain": int(board_conf.get("antenna_gain", 0)),
             "full_duplex": bool(board_conf.get("full_duplex", False)),
             "agc_reload_interval_s": int(options.get("agc_reload_interval_s", 30)),  # read but unused by the HAL
-            "precision_timestamp": {"enable": True, "max_ts_metrics": 255, "nb_symbols": 1},
             "radio_0": radio_0_conf,
             "radio_1": radio_1_conf,
             "radio_b_lora": radio_b_lora,
@@ -792,9 +795,9 @@ def generate_hal_config(
             "source": int(capture.get("source", 2)),
             "period": int(capture.get("period", 511)),
         }
-        for key in ("udp_port", "num_phases", "phase_delay_ms"):
-            if key in capture:
-                conf["capture_conf"][key] = capture[key]
+        # The capture thread reads enable, source, period and udp_port, nothing else.
+        if "udp_port" in capture:
+            conf["capture_conf"]["udp_port"] = capture["udp_port"]
     else:
         conf["capture_conf"] = {"enable": False}
 

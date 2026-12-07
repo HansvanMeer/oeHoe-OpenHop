@@ -137,6 +137,13 @@ static bool sx1261_tcxo = false;
    something on the SX1261 does the reset first while this is set. */
 static bool sx1261_cad_reset_needed = false;
 
+/* oeHoe: the image calibration of the SX1261 holds for one frequency band, and a reset undoes
+   it: after the GPIO reset that ends each CAD the chip is calibrated for its default band, not
+   necessarily the band of channel E. Set by sx1261_cad_finish(); sx1261_lora_rx_restart_light()
+   then calibrates again for the frequency of channel E. That runs after the transmission (or
+   after a busy CAD), so the time between CAD and TX does not grow. */
+static bool sx1261_image_cal_needed = false;
+
 /* TX inhibit flag: when true, prevents automatic LoRa RX restart.
    Used during the CAD → lgw_send window to keep the SX1261 in STDBY
    so the FEM stays in a neutral state and doesn't route to LNA (RX path)
@@ -410,6 +417,73 @@ int sx1261_load_pram(void) {
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 
+/* oeHoe: the CalibrateImage bytes for the band of a frequency (SX126x datasheet, image
+   calibration, in steps of 4 MHz). True for the bands of the datasheet; for another frequency
+   the band from 4 MHz below to 4 MHz above it, and false. */
+static bool sx1261_image_cal_bytes(uint32_t freq_hz, uint8_t cal[2]) {
+    if ((freq_hz > 430E6) && (freq_hz < 440E6)) {
+        cal[0] = 0x6B;
+        cal[1] = 0x6F;
+    } else if ((freq_hz > 470E6) && (freq_hz < 510E6)) {
+        cal[0] = 0x75;
+        cal[1] = 0x81;
+    } else if ((freq_hz > 779E6) && (freq_hz < 787E6)) {
+        cal[0] = 0xC1;
+        cal[1] = 0xC5;
+    } else if ((freq_hz > 863E6) && (freq_hz < 870E6)) {
+        cal[0] = 0xD7;
+        cal[1] = 0xDB;
+    } else if ((freq_hz > 902E6) && (freq_hz < 928E6)) {
+        cal[0] = 0xE1;
+        cal[1] = 0xE9;
+    } else {
+        cal[0] = (uint8_t)(freq_hz / 4000000U - 1U);
+        cal[1] = (uint8_t)((freq_hz + 3999999U) / 4000000U + 1U);
+        return false;
+    }
+    return true;
+}
+
+/* oeHoe: how long an image calibration from STDBY_RC may keep the chip busy: on a board with a
+   TCXO first its start (5 ms, see sx1261_tcxo_on()), then the calibration itself (datasheet:
+   at most 3.5 ms). The SPI layer does not read BUSY, so the next command has to wait for it. */
+static void sx1261_wait_image_cal(void) {
+    wait_ms(sx1261_tcxo ? 10 : 5);
+}
+
+/* oeHoe: true when the chip reports an image calibration error (GetDeviceErrors, bit 4). */
+static bool sx1261_image_cal_failed(void) {
+    uint8_t buff[3] = { 0x00, 0x00, 0x00 };
+    if (sx1261_reg_r(SX1261_GET_DEVICE_ERRORS, buff, 3) != LGW_REG_SUCCESS) {
+        return false; /* unknown; the caller reports only a known error */
+    }
+    return TAKE_N_BITS_FROM(buff[2], 4, 1) != 0;
+}
+
+/* oeHoe: clear the error flags (ClearDeviceErrors), so that a check after a calibration sees
+   only what that calibration did. */
+static void sx1261_clear_device_errors(void) {
+    uint8_t buff[2] = { 0x00, 0x00 };
+    sx1261_reg_w(SX1261_CLR_DEVICE_ERRORS, buff, 2);
+}
+
+/* oeHoe: on a board with a TCXO the chip calibrates without a clock after every reset (the TCXO
+   only gets power after SetDIO3AsTcxoCtrl), so that calibration fails. As in Semtech's reference
+   driver: DIO3 first, then a calibration of all blocks, in STDBY_RC. Nothing to do with a
+   crystal (sx1261_conf.tcxo false, as on every board profile now). */
+static void sx1261_tcxo_calibrate(void) {
+    uint8_t buff[1];
+
+    if (!sx1261_tcxo) {
+        return;
+    }
+    sx1261_tcxo_on();
+    sx1261_clear_device_errors();
+    buff[0] = 0x7F;
+    sx1261_reg_w(SX1261_CALIBRATE, buff, 1);
+    wait_ms(10); /* the start of the TCXO (5 ms) plus the calibration (datasheet: at most 3.5 ms) */
+}
+
 int sx1261_calibrate(uint32_t freq_hz) {
     int err = LGW_REG_SUCCESS;
     uint8_t buff[16];
@@ -419,30 +493,19 @@ int sx1261_calibrate(uint32_t freq_hz) {
     CHECK_ERR(err);
 
     /* Run calibration */
-    if ((freq_hz > 430E6) && (freq_hz < 440E6)) {
-        buff[0] = 0x6B;
-        buff[1] = 0x6F;
-    } else if ((freq_hz > 470E6) && (freq_hz < 510E6)) {
-        buff[0] = 0x75;
-        buff[1] = 0x81;
-    } else if ((freq_hz > 779E6) && (freq_hz < 787E6)) {
-        buff[0] = 0xC1;
-        buff[1] = 0xC5;
-    } else if ((freq_hz > 863E6) && (freq_hz < 870E6)) {
-        buff[0] = 0xD7;
-        buff[1] = 0xDB;
-    } else if ((freq_hz > 902E6) && (freq_hz < 928E6)) {
-        buff[0] = 0xE1;
-        buff[1] = 0xE9;
-    } else {
+    if (!sx1261_image_cal_bytes(freq_hz, buff)) {
         printf("ERROR: failed to calibrate sx1261 radio, frequency range not supported (%u)\n", freq_hz);
         return LGW_REG_ERROR;
     }
+    /* oeHoe: with a TCXO first DIO3 and all blocks (here the TCXO was not on yet); then clear the
+       error flags, so that the check below sees only the image calibration */
+    sx1261_tcxo_calibrate();
+    sx1261_clear_device_errors();
     err = sx1261_reg_w(SX1261_CALIBRATE_IMAGE, buff, 2);
     CHECK_ERR(err);
 
     /* Wait for calibration to complete */
-    wait_ms(4); /* Image cal wait (was 10ms, datasheet max 3.5ms) */
+    sx1261_wait_image_cal(); /* oeHoe: was 4 ms (was 10ms, datasheet max 3.5ms), without the start of a TCXO */
 
     buff[0] = 0x00;
     buff[1] = 0x00;
@@ -890,6 +953,49 @@ int sx1261_lora_rx_restart_light(void) {
 
     printf("SX1261: LoRa RX light restart (post-scan)\n");
 
+    /* oeHoe: after a reset, first the image calibration for the band of channel E again
+       (see sx1261_image_cal_needed), in STDBY_RC; with a TCXO first all blocks (see
+       sx1261_tcxo_calibrate()). It has to finish before the commands below: on SPI every command
+       goes out at once (the bulk mode below is only for USB). If it cannot be written, the RX
+       starts all the same: a calibration for another band is better than no reception, and the
+       flag stays, so the next restart tries again. Errors are reported the first time and then
+       every 100th time (lora_pkt_fwd output with ERROR goes to the oeHoe log). */
+    if (sx1261_image_cal_needed) {
+        static uint32_t image_cals = 0;
+        static uint32_t image_cal_errors = 0;
+        uint8_t cal[2];
+        bool in_band = sx1261_image_cal_bytes(sx1261_lora_rx_freq, cal);
+        const char *band = in_band ? "" : " (outside the bands of the datasheet: calculated)";
+        buff[0] = (uint8_t)SX1261_STDBY_RC;
+        err = sx1261_reg_w(SX1261_SET_STANDBY, buff, 1);
+        if (err == LGW_REG_SUCCESS) {
+            sx1261_tcxo_calibrate();
+            sx1261_clear_device_errors();
+            err = sx1261_reg_w(SX1261_CALIBRATE_IMAGE, cal, 2);
+        }
+        if (err == LGW_REG_SUCCESS) {
+            sx1261_wait_image_cal();
+            sx1261_image_cal_needed = false;
+            image_cals += 1;
+            if (sx1261_image_cal_failed()) {
+                image_cal_errors += 1;
+                if ((image_cal_errors == 1) || (image_cal_errors % 100 == 0)) {
+                    printf("ERROR: SX1261 image calibration 0x%02X 0x%02X for %u Hz%s: device error (%u times)\n",
+                           cal[0], cal[1], sx1261_lora_rx_freq, band, image_cal_errors);
+                }
+            } else if ((image_cals == 1) || (image_cals % 100 == 0)) {
+                printf("SX1261: image calibration 0x%02X 0x%02X for %u Hz%s after a reset (%u times)\n",
+                       cal[0], cal[1], sx1261_lora_rx_freq, band, image_cals);
+            }
+        } else {
+            image_cal_errors += 1;
+            if ((image_cal_errors == 1) || (image_cal_errors % 100 == 0)) {
+                printf("ERROR: SX1261 image calibration failed (SPI), RX started without it (%u times)\n",
+                       image_cal_errors);
+            }
+        }
+    }
+
     /* Use bulk write mode for speed */
     err = sx1261_com_set_write_mode(LGW_COM_WRITE_MODE_BULK);
     if (err != LGW_REG_SUCCESS) return err;
@@ -898,6 +1004,12 @@ int sx1261_lora_rx_restart_light(void) {
     buff[0] = 0x01; /* STDBY_XOSC */
     err = sx1261_reg_w(SX1261_SET_STANDBY, buff, 1);
     if (err != LGW_REG_SUCCESS) goto cleanup;
+    /* oeHoe: from STDBY_RC (after a reset, a calibration or sx1261_lora_rx_stop()) a TCXO has to
+       start first (5 ms, see sx1261_tcxo_on()); the SPI layer does not read BUSY, so without this
+       the commands below could get lost. A crystal starts within the 1 ms the SPI layer waits. */
+    if (sx1261_tcxo) {
+        wait_ms(6);
+    }
 
     /* Step 2: Set packet type to LoRa (was FSK during scan) */
     buff[0] = 0x01; /* LoRa */
@@ -987,7 +1099,7 @@ int sx1261_lora_rx_restart_light(void) {
     err = sx1261_reg_w(SX1261_SET_RX, buff, 3);
     if (err != LGW_REG_SUCCESS) return err;
 
-    printf("SX1261: LoRa RX light restart complete (no calibration)\n");
+    printf("SX1261: LoRa RX light restart complete\n"); /* oeHoe: no full calibration; the image calibration after a reset is above */
     return LGW_REG_SUCCESS;
 
 cleanup:
@@ -1528,10 +1640,9 @@ int sx1261_cad_finish(void) {
         printf("WARNING: [CAD] post-reset PRAM load failed\n");
     }
 
-//     err = sx1261_calibrate(freq_hz);
-//     if (err != LGW_REG_SUCCESS) {
-//         printf("WARNING: [CAD] post-reset calibration failed\n");
-//     }
+    /* oeHoe: the image calibration for the band of channel E follows in
+       sx1261_lora_rx_restart_light(), after the TX: not here, between CAD and TX. */
+    sx1261_image_cal_needed = true;
 
     err = sx1261_setup();
     if (err != LGW_REG_SUCCESS) {
@@ -1814,13 +1925,30 @@ int sx1261_lora_rx_start(void) {
     /* Full block calibration in STBY_RC */
     buff[0] = 0x7F;
     sx1261_reg_w(SX1261_CALIBRATE, buff, 1);
-    wait_ms(4); /* Full calibrate (was 10ms, datasheet max 3.5ms) */
+    /* Full calibrate (was 10ms, datasheet max 3.5ms); oeHoe: plus the start of a TCXO, or the
+       image calibration below may come while the chip is still busy */
+    wait_ms(sx1261_tcxo ? 10 : 4);
 
-    /* Image calibration for 869 MHz */
-    buff[0] = 0xD7;
-    buff[1] = 0xDB;
-    sx1261_reg_w(SX1261_CALIBRATE_IMAGE, buff, 2);
-    wait_ms(2); /* Image calibrate (was 5ms) */
+    /* Image calibration for the band of channel E (oeHoe: was always 863-870 MHz, also on
+       a board for 915 MHz). The error flags are cleared first, so that the check sees only this
+       calibration (the full calibration above may have left a flag). */
+    {
+        bool in_band = sx1261_image_cal_bytes(sx1261_lora_rx_freq, buff);
+        const char *band = in_band ? "" : " (outside the bands of the datasheet: calculated)";
+        sx1261_clear_device_errors();
+        err = sx1261_reg_w(SX1261_CALIBRATE_IMAGE, buff, 2);
+        sx1261_wait_image_cal(); /* was 2 ms */
+        sx1261_image_cal_needed = (err != LGW_REG_SUCCESS); /* if not, the next light restart tries again */
+        if (err != LGW_REG_SUCCESS) {
+            printf("ERROR: SX1261 image calibration 0x%02X 0x%02X for %u Hz%s: SPI write failed\n",
+                   buff[0], buff[1], sx1261_lora_rx_freq, band);
+        } else if (sx1261_image_cal_failed()) {
+            printf("ERROR: SX1261 image calibration 0x%02X 0x%02X for %u Hz%s: device error\n",
+                   buff[0], buff[1], sx1261_lora_rx_freq, band);
+        } else {
+            printf("SX1261: image calibration 0x%02X 0x%02X for %u Hz%s\n", buff[0], buff[1], sx1261_lora_rx_freq, band);
+        }
+    }
 
     /* Switch to STBY_XOSC */
     buff[0] = (uint8_t)SX1261_STDBY_XOSC;

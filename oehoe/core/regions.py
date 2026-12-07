@@ -150,35 +150,6 @@ def get_tx_bounds(
     return int(region["tx_freq_min"]), int(region["tx_freq_max"])
 
 
-def get_sx1261_calib(region_code: Optional[str], fallback_center_hz: Optional[int] = None) -> Tuple[int, int]:
-    """Image calibration bytes (cal_freq_low, cal_freq_high) for the SX1261.
-
-    CUSTOM or unknown regions are derived from the centre frequency
-    (Semtech AN1200.48):
-        430-440 MHz -> 0x6B, 0x6F
-        470-510 MHz -> 0x75, 0x81
-        779-787 MHz -> 0xC1, 0xC5
-        863-870 MHz -> 0xD7, 0xDB
-        902-928 MHz -> 0xE1, 0xE9
-    """
-    region = REGIONS.get(normalize_region(region_code), REGIONS[DEFAULT_REGION])
-    if fallback_center_hz is None and region.get("tx_freq_min") is not None:
-        fallback_center_hz = (region["tx_freq_min"] + region["tx_freq_max"]) // 2
-    if fallback_center_hz is not None:
-        f_mhz = fallback_center_hz / 1_000_000.0
-        if 430 <= f_mhz <= 440:
-            return 0x6B, 0x6F
-        if 470 <= f_mhz <= 510:
-            return 0x75, 0x81
-        if 779 <= f_mhz <= 787:
-            return 0xC1, 0xC5
-        if 863 <= f_mhz <= 870:
-            return 0xD7, 0xDB
-        if 902 <= f_mhz <= 928:
-            return 0xE1, 0xE9
-    return 0xD7, 0xDB
-
-
 def get_region_summary(region_code: Optional[str]) -> Dict[str, Any]:
     """Summary of a region for the API."""
     code = normalize_region(region_code)
