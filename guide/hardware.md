@@ -25,7 +25,10 @@ The Seeed WM1302 LoRaWAN gateway module, SPI version for EU868, on Seeed's Pi HA
 
 ## The channels
 
-Both boards have seven receive channels. Every channel you switch on becomes one radio in OpenHop, with a TCP port of its own. At most two channels can be on at the same time, because OpenHop repeats between at most two radios.
+Both boards have seven receive channels. Every channel you switch on becomes one radio in OpenHop, with a TCP port of its own.
+
+> [!NOTE]
+> At most two channels can be on at the same time, because OpenHop repeats between at most two radios.
 
 | Channel | Receiver | Bandwidth | Spreading factor | Notes |
 |---|---|---|---|---|
@@ -41,8 +44,35 @@ OpenHop sets the frequency, bandwidth, spreading factor, coding rate, TX power a
 - **Frequencies.** Within the range of the board (863 to 870 MHz for both) and the region chosen on the plugin page.
 - **A busy channel.** Before a transmission, OpenHop can ask for a CAD; oeHoe-OpenHop runs it on the side radio (SF7 and up). An energy threshold per channel can also hold back a transmission while the channel is busy.
 
+## Airtime
+
+How long a packet is on air depends on the bandwidth, the spreading factor (SF) and the coding rate (CR). With a preamble of 16 symbols, as oeHoe-OpenHop computes it:
+
+| Bandwidth | SF | CR | 50 bytes | 120 bytes | Channels |
+|---|---|---|--:|--:|---|
+| 62.5 kHz | SF7 | 4/5 | 211 ms | 416 ms | E, G |
+| 62.5 kHz | SF8 | 4/8 | 542 ms | 1132 ms | E, G |
+| 62.5 kHz | SF9 | 4/5 | 723 ms | 1337 ms | E, G |
+| 125 kHz | SF7 | 4/5 | 106 ms | 208 ms | A to G |
+| 125 kHz | SF8 | 4/5 | 191 ms | 375 ms | A to G |
+| 125 kHz | SF10 | 4/5 | 682 ms | 1255 ms | A to G |
+| 125 kHz | SF12 | 4/8 | 3547 ms | 7217 ms | A to G |
+| 250 kHz | SF8 | 4/5 | 95 ms | 188 ms | E, F, G |
+| 250 kHz | SF11 | 4/5 | 641 ms | 1133 ms | E, F, G |
+| 500 kHz | SF9 | 4/5 | 90 ms | 167 ms | E, F, G |
+
+Why it matters:
+
+- **The board receives nothing while it transmits.** It has one antenna and sends one packet at a time.
+- **Airtime adds up.** When OpenHop repeats a packet on both radios, the board sends it twice, one after the other. With one radio on 62.5 kHz, SF8, CR 4/8 and the other on 250 kHz, SF11, CR 4/5, a packet of 50 bytes is on air for 542 + 641 = 1183 ms.
+- **The duty cycle limits the number of packets.** OpenHop sets it. With 10 % (6 seconds per minute, the limit on 869.4 to 869.65 MHz in Europe), a node can send at most 28 packets of 50 bytes a minute on 62.5 kHz, SF7, but only 11 on 62.5 kHz, SF8, CR 4/8.
+
+> [!TIP]
+> Choose the fastest settings your links allow: a lower SF or a wider bandwidth means less airtime, so fewer missed packets and more room within the duty cycle.
+
 ## Not tested yet
 
 - **Raspberry Pi 3B.** It should work with the 64-bit system, but it has not been tested yet.
 - **SenseCAP M1 for 915 MHz** (`sensecap_m1_915`). Its board profile is included, but it has not run on that hardware.
+- **Other boards with an SX1302 or SX1303 concentrator.** They need an SX1261 or SX1262 side radio and a board profile. Modules without a side radio, such as the RAK2287 in many hotspot miners, do not work.
 - **Planned:** oeHoe's own boards with two SX1262 radios.

@@ -2,14 +2,17 @@
 
 oeHoe-OpenHop drives the radio hardware itself and offers it to OpenHop as one or more virtual **openHop Modems** over TCP (OpenHop radio type `modem_tcp`). OpenHop connects to them as to any other TCP modem. Nothing in OpenHop is changed, so OpenHop can be updated on its own.
 
-```
-OpenHop (unmodified)
-   │  openHop Modem protocol, TCP 127.0.0.1:5055 (one port per virtual modem)
-oehoe-radio  ── TX queue, CAD/LBT, RX pipeline, status API (127.0.0.1:5065)
-   │  Semtech UDP, 127.0.0.1:1730
-lora_pkt_fwd + SX1302 HAL (with the oeHoe-OpenHop overlay)
-   │  SPI
-SX1302 concentrator + side radio (SX1261 or SX1262)
+On a board with an SX1302 concentrator, the path to the hardware looks like this:
+
+```mermaid
+flowchart TB
+    OH["OpenHop<br/>(unchanged)"]
+    P["oeHoe-OpenHop<br/>TX queue, CAD and LBT, RX pipeline, status API on 127.0.0.1:5065"]
+    D["lora_pkt_fwd and the SX1302 HAL<br/>with the oeHoe-OpenHop changes"]
+    H["SX1302 concentrator<br/>and side radio (SX1261 or SX1262)"]
+    OH <-- "openHop Modem protocol over TCP, 127.0.0.1:5055<br/>one port per modem" --> P
+    P <-- "Semtech UDP, 127.0.0.1:1730" --> D
+    D <-- SPI --> H
 ```
 
 ## Who does what
@@ -31,7 +34,7 @@ OpenHop does what it can do itself, and oeHoe-OpenHop does not do it a second ti
 - **62.5 kHz channels**, received through the side radio or radio B.
 - **Receive side:** CRC counting with SNR bands, dropping a frame that two demodulators read out (byte for byte the same), an RSSI offset per receiver and RX boost. Repeats by neighbours and echoes of the node's own packets go to OpenHop, which recognises its own echo and learns paths and neighbour links from the copies.
 - **Regions of the world:** 30 regions (LoRaWAN Regional Parameters and the national bands Meshtastic keeps) and CUSTOM; a board allows every region within its frequency range. Which frequencies a channel may transmit on follows from the region.
-- **Health:** systemd watchdog, a warning on long silence on the receive side (also for a single receiver that hears nothing while another one does), counters and temperature on a small HTTP API. The LoRa receiver of the side radio is watched: when it is found out of RX it is started again at once, and when it gets no frame at all for 5 minutes it is set up again with a CAD, with its last state in the log.
+- **Health:** systemd watchdog, a warning on long silence on the receive side (also for a single receiver that hears nothing while another one does), counters and temperature on a small HTTP API. The LoRa receiver of the side radio is watched: when it is found out of RX it is started again at once, and when it gets no frame at all for 5 minutes it is set up again with a CAD, with its last state in the log. Every transmission and every CAD already sets it up again, so on a node that transmits this is rarely needed. On a channel where nothing arrives it waits twice as long after each attempt, up to an hour, so a quiet channel does not fill the log; only the first attempt of a silence is a warning.
 
 `lora_pkt_fwd` and the SX1302 HAL carry the oeHoe-OpenHop overlay: CAD on request and the energy threshold on the side radio, feedback after every transmission and fixes (`hal/`). The plugin brings them ready-built; the system service builds them from source during installation.
 
