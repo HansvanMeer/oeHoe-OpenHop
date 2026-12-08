@@ -14,7 +14,7 @@
 #
 # Boot settings in config.txt and cmdline.txt (SPI, I2C, core_freq_min,
 # gpu_mem, spidev.bufsiz) are left in place; the originals are in
-# /var/backups/oehoe/*.voor-oehoe.
+# /var/backups/oehoe/*.before-oehoe (up to 0.17.2: *.voor-oehoe).
 set -euo pipefail
 
 PREFIX=/opt/oehoe

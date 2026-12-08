@@ -84,6 +84,7 @@ const STATES = {
   setup_needed: ["the Pi needs a setting", "bad"],
   start_failed: ["could not start", "bad"],
   restored: ["OpenHop's own radios restored", "warn"],
+  restore_failed: ["OpenHop's own radios not restored", "bad"],
 };
 
 const isNum = (v) => typeof v === "number" && isFinite(v);
@@ -132,7 +133,7 @@ function renderState(rt) {
   const oh = rt.openhop || {};
   let ohText;
   if (oh.config) {
-    ohText = { auto: "managed by oeHoe", off: "not touched", restore: "restored" }[oh.config] || oh.config;
+    ohText = { auto: "managed by oeHoe", off: "not touched", restore: oh.error ? "not restored" : "restored" }[oh.config] || oh.config;
     if (oh.changed) ohText += "; changed, OpenHop restart " + (oh.restart || "?");
     if (oh.error) ohText += " (" + oh.error + ")";
   }

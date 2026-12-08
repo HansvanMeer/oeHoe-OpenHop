@@ -24,7 +24,7 @@ import yaml
 
 from . import __version__
 from .core import openhop_config
-from .core.config import DEFAULT_CONFIG_PATH, ConfigError, load_config, openhop_radios_block
+from .core.config import DEFAULT_CONFIG_PATH, ConfigError, load_config, openhop_radios_block, openhop_sensor_endpoint
 
 
 def _setup_logging(level: str) -> None:
@@ -105,6 +105,20 @@ def cmd_apply_openhop_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _api_endpoints(config: str) -> set[openhop_config.Endpoint]:
+    """Host and port of oeHoe's API from its configuration, to find oeHoe's sensors in OpenHop.
+
+    Empty when there is no usable configuration (as with the plugin): the restore then
+    goes by the record in the backup directory, or by oeHoe's default port.
+    """
+    try:
+        api = openhop_sensor_endpoint(load_config(config))
+    except (ConfigError, OSError, ValueError) as exc:
+        logging.getLogger("oehoe.cli").info("oeHoe's configuration is not used for the sensors: %s", exc)
+        return set()
+    return {openhop_config.endpoint_key(api["host"], api["port"])} - {None}
+
+
 def cmd_restore_openhop_config(args: argparse.Namespace) -> int:
     backup_dir = Path(args.backup_dir)
     source = Path(args.backup) if args.backup else openhop_config.first_backup(backup_dir)
@@ -115,8 +129,9 @@ def cmd_restore_openhop_config(args: argparse.Namespace) -> int:
         openhop_config.restore(source, Path(args.openhop_config))
         print(f"OpenHop configuration fully restored from {source}")
     else:
-        saved = openhop_config.restore_managed_keys(source, Path(args.openhop_config), backup_dir)
-        print(f"OpenHop radio settings ({", ".join(openhop_config.MANAGED_KEYS)}, and the GPS source) restored from {source}; the previous state is in {saved}")
+        saved = openhop_config.restore_managed_keys(source, Path(args.openhop_config), backup_dir,
+                                                    sensor_endpoints=_api_endpoints(args.config))
+        print(f"OpenHop radio settings ({', '.join(openhop_config.MANAGED_KEYS)}, and the GPS source) restored from {source}; the previous state is in {saved}")
     print("Restart OpenHop to load them: sudo systemctl restart openhop-repeater")
     return 0
 
@@ -162,6 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_apply_openhop_config)
 
     p = sub.add_parser("restore-openhop-config", help="restore OpenHop's radio settings")
+    add_config(p)
     p.add_argument("--openhop-config", default=str(openhop_config.DEFAULT_OPENHOP_CONFIG))
     p.add_argument("--backup-dir", default=str(openhop_config.DEFAULT_BACKUP_DIR))
     p.add_argument("--backup", help="use this backup (default: the oldest one, from before the addon)")

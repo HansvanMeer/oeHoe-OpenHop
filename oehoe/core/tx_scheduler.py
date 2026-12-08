@@ -4,8 +4,13 @@
 
 Behaviour:
 
-- one queue per channel (15 slots by default; on overflow the oldest entry is
-  dropped) with a separate lane for ACKs that is drained first;
+- one queue per channel (``queue_size``, 15 slots by default) with a separate
+  lane for ACKs and CAD requests that is drained first. Both lanes share the
+  slots. On overflow the oldest bulk job goes; an ACK may also push out the
+  oldest ACK or CAD, a bulk job never does (it is refused then). A CAD request
+  that finds the queue full pushes out nothing: it is answered busy at once
+  (``busy_own_tx``, counted in ``cad_late``). Each packet that goes or is
+  refused gets its answer at once and counts in ``dropped_overflow``;
 - one transmission at a time, channel by channel, with a rotating start
   index so no channel starves;
 - a TTL per job, and at most two retries after ``dropped``;
@@ -99,7 +104,7 @@ class ChannelStats:
     cad_busy: int = 0
     cad_failed: int = 0  # CAD did not finish (time-out, error, no answer): no statement about the channel
     cad_skipped: int = 0  # no CAD on this channel or hardware: answered as clear
-    cad_late: int = 0  # could not start within cad_deadline_s: answered as busy
+    cad_late: int = 0  # our own transmitter was busy (no start within cad_deadline_s, or a full queue): answered as busy
     airtime_ms_total: float = 0.0
     last_tx_at: Optional[float] = None
     last_cad_at: Optional[float] = None  # the last CAD that ran on the hardware and finished (clear or busy)
@@ -238,14 +243,8 @@ class TxScheduler:
             seq=self._seq,
         )
         head = targets[0].id
-        queue = self._queues[head]
-        lane = queue.priority if job.priority else queue.bulk
-        if len(lane) >= queue.size:
-            old = lane.popleft()
-            self.stats[head].dropped_overflow += 1
-            log.warning("TX queue of channel %s is full (%d); dropping the oldest job", head, queue.size)
-            self._finish(old, self._failed(old, "queue full") if old.kind == "cad" else TxOutcome(TX_DROPPED, error="queue full"))
-        lane.append(job)
+        if not self._admit(head, job):
+            return future
         self.stats[head].enqueued += 1
         if self._on_transmit:
             # Remember right away: our own transmission can come back while
@@ -260,6 +259,7 @@ class TxScheduler:
 
         The CAD goes into the priority lane of the channel: OpenHop waits for
         the answer at most 1 s, and sends its packet right after a clear CAD.
+        With the queue of the channel full it is answered busy at once (``_admit``).
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
@@ -281,10 +281,51 @@ class TxScheduler:
             kind="cad",
             cad_params=params,
         )
-        self._queues[ch.id].priority.append(job)
         self.stats[ch.id].cad_requests += 1
-        self._wake.set()
+        if self._admit(ch.id, job):
+            self._wake.set()
         return future
+
+    def _admit(self, head: str, job: _Job) -> bool:
+        """Put a job in the queue of its channel; False when it was refused (and answered).
+
+        All lanes of a channel share ``queue_size`` slots. When they are full a
+        CAD request is answered busy at once and pushes out nothing: our own
+        transmitter is busy, and a CAD is only a question that may not even be
+        followed by a packet. Otherwise the oldest bulk job goes; without one an
+        ACK pushes out the oldest ACK or CAD, and a bulk job is refused.
+        """
+        queue = self._queues[head]
+        if len(queue) >= queue.size:
+            if job.kind == "cad":
+                self._overflow(head, job, "answering a CAD request busy")
+                return False
+            if queue.bulk:
+                self._overflow(head, queue.bulk.popleft(), "dropping the oldest job")
+            elif job.priority:
+                self._overflow(head, queue.priority.popleft(), "dropping the oldest ACK or CAD")
+            else:
+                self._overflow(head, job, "refusing a new job: the queue holds only ACKs and CADs")
+                return False
+        (queue.priority if job.priority else queue.bulk).append(job)
+        return True
+
+    def _overflow(self, head: str, job: _Job, what: str) -> None:
+        """Answer a job that does not fit right away, and count it.
+
+        A CAD is answered busy, as when our transmitter is busy for too long
+        (``busy_own_tx``, counted in ``cad_late``): OpenHop then waits and asks
+        again. Only a packet counts in ``dropped_overflow``.
+        """
+        size = self._queues[head].size
+        if job.kind == "cad":
+            self.stats[head].cad_late += 1
+            log.info("TX queue of channel %s is full (%d); %s", head, size, what)
+            self._finish(job, CadOutcome(enabled=True, detected=True, reason="busy_own_tx"))
+        else:
+            self.stats[head].dropped_overflow += 1
+            log.warning("TX queue of channel %s is full (%d); %s", head, size, what)
+            self._finish(job, TxOutcome(TX_DROPPED, error="queue full"))
 
     # ------------------------------------------------------------------
     # The loop

@@ -171,7 +171,10 @@ boot_set() {
 if [[ $TUNE_SYSTEM -eq 1 ]]; then
     info "System settings for SPI, I2C, watchdog and journald"
     if [[ -f "$BOOT_CONFIG" ]]; then
-        [[ $DRY_RUN -eq 1 || -f "$BACKUPS/config.txt.voor-oehoe" ]] || cp "$BOOT_CONFIG" "$BACKUPS/config.txt.voor-oehoe"
+        # One copy of config.txt as it was before oeHoe; up to 0.17.2 it was named .voor-oehoe.
+        if [[ $DRY_RUN -eq 0 && ! -f "$BACKUPS/config.txt.before-oehoe" && ! -f "$BACKUPS/config.txt.voor-oehoe" ]]; then
+            cp "$BOOT_CONFIG" "$BACKUPS/config.txt.before-oehoe"
+        fi
         boot_set dtparam=spi on "oehoe: SPI for the concentrator"
         boot_set dtparam=i2c_arm on "oehoe: I2C for the concentrator temperature sensor"
         boot_set core_freq_min 500 "oehoe: fixed VPU clock for a stable SPI clock"

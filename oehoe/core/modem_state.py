@@ -69,6 +69,7 @@ class ModemState:
         if self.path is None:
             return
         text = json.dumps({"modems": self.modems}, indent=1, sort_keys=True) + "\n"
+        tmp = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(prefix=".state-", dir=str(self.path.parent))
@@ -77,4 +78,9 @@ class ModemState:
             os.chmod(tmp, 0o644)
             os.replace(tmp, self.path)
         except OSError as exc:
+            if tmp is not None:  # a failed save leaves no temporary file behind
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
             log.warning("state file %s cannot be written: %s", self.path, exc)

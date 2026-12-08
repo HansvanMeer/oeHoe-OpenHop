@@ -46,6 +46,24 @@ RECEIVERS = ("sx1261", "multisf", "lora_std", "radio_b")
 RECEIVER_CHANNELS = {"multisf": ("A", "B", "C", "D"), "sx1261": ("E",), "lora_std": ("F",), "radio_b": ("G",)}
 
 
+def yaml_error_line(exc: yaml.YAMLError) -> str:
+    """Where a YAML syntax error is, as `` (line N)``, or "" without a position.
+
+    Never the text of PyYAML's message: that quotes the line, and a configuration
+    holds passwords and tokens.
+    """
+    mark = getattr(exc, "problem_mark", None)
+    return f" (line {mark.line + 1})" if mark is not None else ""
+
+
+def not_a_mapping(data: Any) -> str:
+    """What a YAML root that should have been a mapping is instead: "empty" or "a list, not a YAML mapping"."""
+    if data is None:
+        return "empty"
+    name = type(data).__name__
+    return f"{'an' if name[0] in 'aeiou' else 'a'} {name}, not a YAML mapping"
+
+
 def board_receivers(board: dict[str, Any]) -> list[str]:
     """The receivers a board has: the SX1261 only when the profile does not say it is absent,
     radio B only when the profile says it can (``radio_b_lora.present: true``)."""
@@ -485,6 +503,8 @@ def _finish_config(data, board_id, board, backend_type, backend_options, channel
         max_retries=_int(tx_raw.get("max_retries", 2), "tx.max_retries"),
         deadline_s=float(tx_raw.get("deadline_s", 9.0)),
     )
+    if tx.queue_size < 1:
+        raise ConfigError(f"tx.queue_size must be at least 1, not {tx.queue_size}")
     region = _region(data, board_id, board)
     if data.get("duty_cycle") is not None:
         # OpenHop keeps the duty cycle (Configuration, Duty Cycle), so it is not set in two places; an older key is ignored.
@@ -562,11 +582,14 @@ def _finish_config(data, board_id, board, backend_type, backend_options, channel
 def load_config(path: Path | str = DEFAULT_CONFIG_PATH) -> AddonConfig:
     path = Path(path)
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise ConfigError(f"configuration {path} does not exist") from exc
     except yaml.YAMLError as exc:
-        raise ConfigError(f"configuration {path} is not valid YAML: {exc}") from exc
+        # Only the line, not the text, and no chained error: the file holds api.password and tokens.
+        raise ConfigError(f"configuration {path} is not valid YAML{yaml_error_line(exc)}") from None
+    if not isinstance(data, dict):  # also an empty file, [], false or 0: said as such, not as "board is missing"
+        raise ConfigError(f"configuration {path} is {not_a_mapping(data)}")
     return parse_config(data)
 
 
@@ -624,6 +647,8 @@ def openhop_radios_block(cfg: AddonConfig, channels: Optional[list[ChannelSpec]]
     # The random delay before a repeat (delays) is OpenHop's own: oeHoe
     # does not write it.
     block["sensors"] = openhop_sensor_definitions(cfg)
+    # Where oeHoe's API is, also with the API off: only sensors there count as oeHoe's.
+    block["sensor_endpoint"] = openhop_sensor_endpoint(cfg)
     # The GPS of the board as OpenHop's GPS source. OpenHop keeps its own choices for
     # the location (advertise, persist) and the clock (time sync).
     gps = board_gps_source(cfg.board)
@@ -649,6 +674,12 @@ def board_gps_source(board: dict[str, Any]) -> Optional[dict[str, Any]]:
 SENSOR_POLL_INTERVAL_S = 60.0  # OpenHop's own default for an openhop_modem sensor
 
 
+def openhop_sensor_endpoint(cfg: AddonConfig) -> dict[str, Any]:
+    """Host and port at which OpenHop reaches oeHoe's API (127.0.0.1 when it listens on all addresses)."""
+    host = cfg.api.listen if cfg.api.listen not in ("0.0.0.0", "", "::") else "127.0.0.1"
+    return {"host": host, "port": cfg.api.port}
+
+
 def openhop_sensor_definitions(cfg: AddonConfig) -> list[dict[str, Any]]:
     """OpenHop sensors of type ``openhop_modem`` for oeHoe.
 
@@ -659,12 +690,12 @@ def openhop_sensor_definitions(cfg: AddonConfig) -> list[dict[str, Any]]:
     """
     if not cfg.api.enabled:
         return []
-    host = cfg.api.listen if cfg.api.listen not in ("0.0.0.0", "", "::") else "127.0.0.1"
+    api = openhop_sensor_endpoint(cfg)
 
     def definition(name: str, endpoint: str) -> dict[str, Any]:
         settings: dict[str, Any] = {
-            "host": host,
-            "port": cfg.api.port,
+            "host": api["host"],
+            "port": api["port"],
             "endpoint": endpoint,
             "poll_interval_seconds": SENSOR_POLL_INTERVAL_S,
             "timeout_seconds": 2.0,

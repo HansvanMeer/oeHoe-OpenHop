@@ -21,18 +21,24 @@ firmware and what the client expects:
   addon follows SET_RX_BOOST;
 - CMD_ERROR has no request id; the server only sends it when the request
   itself fails;
-- one client at a time: a new connection replaces the old one.
+- one client at a time: a new connection replaces the old one;
+- what goes to OpenHop waits in a bounded outbox (``OUTBOX_LIMIT`` frames).
+  A client that stops reading is disconnected when it is full, with a
+  warning and the number of frames that did not go out; OpenHop connects
+  again. A connection that closes gets ``CLOSE_GRACE_S`` to take what is
+  queued, and is then dropped, so stopping always finishes.
 """
 
 from __future__ import annotations
 
 import asyncio
+import collections
 import dataclasses
 import hmac
 import logging
 import struct
 import time
-from typing import Optional, Protocol
+from typing import Callable, Optional, Protocol
 
 from ..backends.base import TX_BLOCKED, CadOutcome, CadParams, ChannelSpec, LoRaParams, RadioBackend, RxFrame
 from ..core.config import RadioSpec
@@ -41,6 +47,13 @@ from ..core.tx_scheduler import TxOutcome, TxScheduler
 from . import frames as fr
 
 log = logging.getLogger("oehoe.modem")
+
+# Frames waiting for a client that does not read. The socket buffer (64 KiB by default,
+# some 250 received packets) fills first, so a full outbox means OpenHop has stopped
+# reading; the connection is closed then.
+OUTBOX_LIMIT = 64
+# How long a closing connection may still write out what is queued before it is dropped.
+CLOSE_GRACE_S = 2.0
 
 
 class ModemController(Protocol):
@@ -70,6 +83,11 @@ class ModemStats:
     config_rejected: int = 0
     unknown_commands: int = 0
     frame_crc_errors: int = 0
+    outbox_overflows: int = 0  # connections closed because OpenHop stopped reading
+    # Frames for OpenHop that oeHoe dropped from its outbox because of that. What was already
+    # handed to the socket (its buffer, a frame in a hanging write) goes with the connection and
+    # is not counted: the socket does not tell how many frames that is.
+    frames_dropped: int = 0
     last_rssi: float = 0.0
     last_snr: float = 0.0
     last_config_error: str = ""  # why the last SET_CONFIG from OpenHop was refused; empty once one fits
@@ -87,45 +105,79 @@ def _describe_request(p) -> str:
 
 
 class _Client:
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, authed: bool) -> None:
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, authed: bool,
+                 on_drop: Optional[Callable[["_Client", int, bool], None]] = None) -> None:
         self.reader = reader
         self.writer = writer
         self.authed = authed
         self.configured = False
-        self.outbox: asyncio.Queue[Optional[bytes]] = asyncio.Queue()
+        self.outbox: collections.deque[bytes] = collections.deque()
+        self._wake = asyncio.Event()
+        self._on_drop = on_drop  # (client, frames dropped, because the outbox was full)
+        self._abort_timer: Optional[asyncio.TimerHandle] = None
         self.closing = False  # nothing new is queued; what is queued still goes out
         self.closed = False
         self.peer = writer.get_extra_info("peername")
         self.writer_task: Optional[asyncio.Task] = None
 
-    def send(self, data: bytes) -> None:
-        if not self.closing:
-            self.outbox.put_nowait(data)
+    def send(self, data: bytes) -> bool:
+        """Queue a frame; False when it does not go out (closing, or the client stopped reading)."""
+        if self.closing:
+            return False
+        if len(self.outbox) >= OUTBOX_LIMIT:
+            self.abort(overflow=True)  # the waiting frames and this one are dropped
+            return False
+        self.outbox.append(data)
+        self._wake.set()
+        return True
 
     async def pump(self) -> None:
         """Write everything from the outbox in order; only close afterwards."""
         try:
             while True:
-                data = await self.outbox.get()
-                if data is None:
+                while self.outbox:
+                    self.writer.write(self.outbox.popleft())
+                    await self.writer.drain()
+                if self.closing:
                     break
-                self.writer.write(data)
-                await self.writer.drain()
-        except (ConnectionError, asyncio.CancelledError):
+                self._wake.clear()
+                await self._wake.wait()
+        except ConnectionError:
             pass
         finally:
             self.closed = True
+            if self._abort_timer is not None:
+                self._abort_timer.cancel()
             try:
                 self.writer.close()
             except Exception:
                 pass
 
     def close(self) -> None:
-        """Close cleanly: the outbox is written out first."""
+        """Close cleanly: the outbox is written out first, within CLOSE_GRACE_S."""
         if self.closing:
             return
         self.closing = True
-        self.outbox.put_nowait(None)
+        self._wake.set()
+        self._abort_timer = asyncio.get_running_loop().call_later(CLOSE_GRACE_S, self.abort)
+
+    def abort(self, overflow: bool = False) -> int:
+        """Drop the connection now, with what is still queued; returns the number of frames dropped.
+
+        ``overflow``: the outbox was full, and the frame that did not fit counts as dropped too.
+        """
+        dropped = len(self.outbox) + (1 if overflow else 0)
+        self.outbox.clear()
+        self.closing = True
+        self._wake.set()
+        if not self.closed:
+            try:
+                self.writer.transport.abort()
+            except Exception:
+                pass
+        if (dropped or overflow) and self._on_drop is not None:
+            self._on_drop(self, dropped, overflow)
+        return dropped
 
 
 class ModemServer:
@@ -156,6 +208,8 @@ class ModemServer:
         self._server: Optional[asyncio.base_events.Server] = None
         self._started = time.monotonic()
         self._tx_tasks: set[asyncio.Task] = set()
+        self._handlers: set[asyncio.Task] = set()  # one per connection, also one that is closing
+        self._clients: set[_Client] = set()
         self.cad_params: Optional[CadParams] = None  # from SET_CAD_PARAMS
 
     # ------------------------------------------------------------------
@@ -182,13 +236,36 @@ class ModemServer:
         )
 
     async def stop(self) -> None:
-        if self._client:
-            self._client.close()
+        """Stop listening and close every connection; returns once all their tasks are done.
+
+        Each client gets ``CLOSE_GRACE_S`` to take what is queued; a client that does
+        not read is dropped then. The answers still waiting for the TX queue are cancelled.
+        """
         if self._server:
             self._server.close()
-            await self._server.wait_closed()
+        clients = list(self._clients)
+        for client in clients:
+            client.close()
+        writers = [c.writer_task for c in clients if c.writer_task is not None]
+        if writers:
+            await asyncio.wait(writers, timeout=CLOSE_GRACE_S)
+        for client in clients:
+            if not client.closed:
+                client.abort()
         for task in list(self._tx_tasks):
             task.cancel()
+        tasks = [t for t in writers + list(self._handlers) + list(self._tx_tasks) if not t.done()]
+        if tasks:
+            _, pending = await asyncio.wait(tasks, timeout=CLOSE_GRACE_S)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=CLOSE_GRACE_S)
+        if self._server:
+            try:
+                await asyncio.wait_for(self._server.wait_closed(), CLOSE_GRACE_S)
+            except asyncio.TimeoutError:
+                log.warning("Modem '%s': the listening socket did not close within %.0f s", self.radio.id, CLOSE_GRACE_S)
 
     def update_channels(self, channels: dict[str, ChannelSpec]) -> None:
         self._channels = channels
@@ -205,7 +282,8 @@ class ModemServer:
             payload = fr.pack_rx_packet(frame.payload, frame.rssi, frame.snr)
         except ValueError:
             return False
-        client.send(fr.build_frame(fr.CMD_RX_PACKET, payload))
+        if not client.send(fr.build_frame(fr.CMD_RX_PACKET, payload)):
+            return False
         self.stats.rx_delivered += 1
         self.stats.last_rssi = frame.rssi
         self.stats.last_snr = frame.snr
@@ -215,8 +293,23 @@ class ModemServer:
     # Connection
     # ------------------------------------------------------------------
 
+    def _client_dropped(self, client: _Client, dropped: int, overflow: bool) -> None:
+        """Count and report frames for OpenHop that did not go out."""
+        self.stats.frames_dropped += dropped
+        if overflow:
+            self.stats.outbox_overflows += 1
+            log.warning("Modem '%s': %s does not read what oeHoe sends (%d frames waiting); closing the connection, "
+                        "%d frames dropped", self.radio.id, client.peer, OUTBOX_LIMIT, dropped)
+        else:
+            log.warning("Modem '%s': %s did not take %d frames within %.0f s of closing; dropped",
+                        self.radio.id, client.peer, dropped, CLOSE_GRACE_S)
+
     async def _on_connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        client = _Client(reader, writer, authed=not self.radio.token)
+        handler = asyncio.current_task()
+        if handler is not None:
+            self._handlers.add(handler)
+        client = _Client(reader, writer, authed=not self.radio.token, on_drop=self._client_dropped)
+        self._clients.add(client)
         old = self._client
         if old is not None and not old.closing:
             log.info("Modem '%s': new connection from %s replaces %s", self.radio.id, client.peer, old.peer)
@@ -250,7 +343,21 @@ class ModemServer:
             client.close()
             if self._client is client:
                 self._client = None
-            log.info("Modem '%s': connection with %s closed", self.radio.id, client.peer)
+            try:
+                task = client.writer_task
+                if task is not None:
+                    # It ends within CLOSE_GRACE_S (then the connection is dropped); the
+                    # time-out is only a safety net, so this handler always ends.
+                    done, _ = await asyncio.wait({task}, timeout=CLOSE_GRACE_S * 2)
+                    if not done:
+                        log.warning("Modem '%s': the writer for %s did not stop; cancelled", self.radio.id, client.peer)
+                        task.cancel()
+                        await asyncio.wait({task}, timeout=CLOSE_GRACE_S)
+            finally:
+                self._clients.discard(client)
+                if handler is not None:
+                    self._handlers.discard(handler)
+                log.info("Modem '%s': connection with %s closed", self.radio.id, client.peer)
 
     # ------------------------------------------------------------------
     # Commands

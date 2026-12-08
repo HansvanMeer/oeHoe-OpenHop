@@ -22,6 +22,9 @@ What the plugin cannot do as the user ``repeater``:
 ``spidev.bufsiz`` is no longer needed: every SPI message of the HAL fits the
 default buffer of 4096 bytes. Each change is shown; nothing is
 changed twice. The Pi needs a reboot afterwards when a boot setting changed.
+Before the first change, ``config.txt`` and ``cmdline.txt`` are copied next to
+them as ``config.txt.before-oehoe`` and ``cmdline.txt.before-oehoe`` (up to
+0.17.2 named ``.voor-oehoe``; such a copy counts as well).
 
 The board comes from ``--board``, otherwise from the plugin's ``config.json``
 (the data directory next to this release), otherwise the default board.
@@ -49,6 +52,8 @@ BOOT_SETTINGS = (
     ("dtparam=i2c_arm", "on", "oeHoe: I2C for the temperature sensor of the concentrator"),
     ("core_freq_min", "500", "oeHoe: fixed VPU clock for a stable SPI clock"),
 )
+BACKUP_SUFFIX = ".before-oehoe"  # the copy of a boot file from before oeHoe's first change
+OLD_BACKUP_SUFFIXES = (".voor-oehoe",)  # the name of that copy up to 0.17.2
 MODULES_LOAD = Path("/etc/modules-load.d/oehoe.conf")
 MODPROBE_SPI = Path("/etc/modprobe.d/oehoe-spi-bcm2835.conf")
 TUNE_SCRIPT = Path("/usr/local/sbin/oehoe-tune")
@@ -131,6 +136,20 @@ def ensure_line(path: Path, line: str, dry_run: bool) -> bool:
     return True
 
 
+def backup_once(path: Path) -> Optional[Path]:
+    """Copy ``path`` to ``<name>.before-oehoe`` next to it, before oeHoe changes it for the first time.
+
+    Only once: a copy that is already there keeps the file as it was before oeHoe, also a copy
+    under the name used up to 0.17.2 (``.voor-oehoe``). Returns the new copy, or None.
+    """
+    if any(path.with_name(path.name + suffix).exists() for suffix in (BACKUP_SUFFIX, *OLD_BACKUP_SUFFIXES)):
+        return None
+    backup = path.with_name(path.name + BACKUP_SUFFIX)
+    shutil.copy2(path, backup)
+    print(f"+ {backup}: a copy of {path} as it was before oeHoe")
+    return backup
+
+
 def install_tune(dry_run: bool) -> bool:
     """The tuning script and its boot unit; run it now as well. True when something changed."""
     script = resources.files("oehoe.plugin").joinpath("oehoe-tune.sh").read_bytes()
@@ -150,12 +169,71 @@ def install_tune(dry_run: bool) -> bool:
     return True
 
 
+_SECTION = re.compile(r"^\s*\[([^\]]*)\]")
+
+
+def _for_every_model(lines: list[str]) -> list[bool]:
+    """Per line of config.txt: whether it applies to every model.
+
+    That holds before the first conditional section (such as ``[pi4]`` or
+    ``[pi5]``) and after an ``[all]``, which ends the conditions. A line in a
+    conditional section only counts for the models of that section.
+    """
+    out = []
+    every = True
+    for raw in lines:
+        match = _SECTION.match(raw)
+        if match:
+            every = match.group(1).strip().lower() == "all"
+            out.append(False)  # the section line itself sets nothing
+        else:
+            out.append(every)
+    return out
+
+
+def conditional_conflicts(text: str, key: str, value: str) -> list[tuple[str, str]]:
+    """Lines in a conditional section (such as ``[pi4]``) that set ``key`` otherwise than ``value``.
+
+    On those models such a line applies too, after oeHoe's line for every model, so
+    oeHoe's choice may not hold there; oeHoe leaves it alone and only reports it, as
+    (section, line). ``key`` is a setting (``core_freq_min``), ``dtparam=<name>`` or
+    ``dtoverlay=<name>`` (``value``: its parameters).
+    """
+    if key.startswith("dtparam="):
+        name = key[len("dtparam="):]
+
+        def differs(line: str) -> bool:
+            if not line.startswith("dtparam="):
+                return False
+            items = [item.partition("=") for item in line[len("dtparam="):].split(",")]
+            return any(k.strip() == name and v.strip() != value for k, _, v in items)
+    elif key.startswith("dtoverlay="):
+        same = re.compile(rf"dtoverlay={re.escape(key[len('dtoverlay='):])}(,|$)")
+        wanted = key + (f",{value}" if value else "")
+
+        def differs(line: str) -> bool:
+            return bool(same.match(line)) and line != wanted
+    else:
+        def differs(line: str) -> bool:
+            return line.startswith(f"{key}=") and line != f"{key}={value}"
+    found = []
+    section = None
+    for raw in text.split("\n"):
+        match = _SECTION.match(raw)
+        if match:
+            name_ = match.group(1).strip()
+            section = None if name_.lower() == "all" else name_
+        elif section is not None and differs(raw.strip()):
+            found.append((section, raw.strip()))
+    return found
+
+
 def _set_dtparam(text: str, name: str, value: str) -> Optional[tuple[str, bool]]:
-    """Set ``name=value`` in an existing ``dtparam=`` line (also a combined one such as
-    ``dtparam=audio=on,spi=off``); None when no dtparam line has the name."""
+    """Set ``name=value`` in an existing ``dtparam=`` line for every model (also a combined
+    one such as ``dtparam=audio=on,spi=off``); None when no such line has the name."""
     lines = text.split("\n")
-    for i, raw in enumerate(lines):
-        if not raw.startswith("dtparam="):
+    for i, (raw, every) in enumerate(zip(lines, _for_every_model(lines))):
+        if not every or not raw.startswith("dtparam="):
             continue
         items = raw[len("dtparam="):].strip().split(",")
         for j, item in enumerate(items):
@@ -173,16 +251,22 @@ def _set_dtparam(text: str, name: str, value: str) -> Optional[tuple[str, bool]]
 def boot_set(text: str, key: str, value: str, comment: str) -> tuple[str, bool]:
     """Put ``key=value`` in config.txt, before the first ``dtoverlay=`` line and the first
     [section]: so it applies to every model, and a ``dtparam=`` cannot be read as a
-    parameter of an overlay above it."""
+    parameter of an overlay above it. Only a line for every model counts as already set
+    (``_for_every_model``): the same line in, say, ``[pi5]`` leaves a Pi 4 without it."""
     line = f"{key}={value}"
-    if re.search(rf"^{re.escape(line)}\s*$", text, re.M):
+    lines = text.split("\n")
+    every = _for_every_model(lines)
+    if any(e and re.fullmatch(rf"{re.escape(line)}\s*", raw) for raw, e in zip(lines, every)):
         return text, False
     if key.startswith("dtparam="):
         done = _set_dtparam(text, key[len("dtparam="):], value)
         if done is not None:
             return done
-    elif re.search(rf"^{re.escape(key)}=", text, re.M):
-        return re.sub(rf"^{re.escape(key)}=.*$", line, text, count=1, flags=re.M), True
+    else:
+        for i, (raw, e) in enumerate(zip(lines, every)):
+            if e and raw.startswith(f"{key}="):
+                lines[i] = line
+                return "\n".join(lines), True
     block = f"# {comment}\n{line}\n"
     match = re.search(r"^(dtoverlay=|\[)", text, re.M)
     if match:
@@ -195,10 +279,19 @@ def boot_overlay(text: str, name: str, params: str, comment: str) -> tuple[str, 
     ``dtoverlay=`` so that later ``dtparam=`` lines are not read as its parameters. In an
     earlier line for the same overlay only these parameters change; its others stay."""
     line = f"dtoverlay={name}" + (f",{params}" if params else "")
-    if re.search(rf"^{re.escape(line)}\s*$", text, re.M):
+    lines = text.split("\n")
+    every = _for_every_model(lines)
+    if any(e and re.fullmatch(rf"{re.escape(line)}\s*", raw) for raw, e in zip(lines, every)):
         return text, False
     same = re.compile(rf"^dtoverlay={re.escape(name)}(,[^\n]*)?[ \t]*$", re.M)
-    match = same.search(text)
+    # Only a line for every model is changed; one in a conditional section stays as it is.
+    match = None
+    offset = 0
+    for raw, e in zip(lines, every):
+        if e and same.match(raw):
+            match = same.match(text, offset)
+            break
+        offset += len(raw) + 1
     if match:
         current = [p for p in (match.group(1) or "").strip().strip(",").split(",") if p]
         wanted = {}
@@ -256,12 +349,19 @@ def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Option
             text, changed = boot_set(text, "enable_uart", "1", "oeHoe: the UART for the GPS of the board")
             if changed:
                 print(f"+ {config}: enable_uart=1")
+        wanted = [(key, value) for key, value, _ in BOOT_SETTINGS]
+        if cs_gpio is not None:
+            wanted.append(("dtoverlay=spi0-2cs", f"cs1_pin={cs_gpio}"))
+        if gps is not None:
+            wanted.append(("enable_uart", "1"))
+        for key, value in wanted:
+            for section, line in conditional_conflicts(text, key, value):
+                print(f"Check {config}: under [{section}] there is also '{line}'; "
+                      "on those models that line applies too, after oeHoe's")
         if text != original:
             reboot = True
             if not dry_run:
-                backup = config.with_name(config.name + ".voor-oehoe")
-                if not backup.exists():
-                    shutil.copy2(config, backup)
+                backup_once(config)
                 config.write_text(text, encoding="utf-8")
     if gps is not None:
         cmdline = next((p for p in CMDLINES if p.exists()), None)
@@ -272,9 +372,7 @@ def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Option
                 print(f"+ {cmdline}: no serial console (the GPS is on the UART)")
                 reboot = True
                 if not dry_run:
-                    backup = cmdline.with_name(cmdline.name + ".voor-oehoe")
-                    if not backup.exists():
-                        shutil.copy2(cmdline, backup)
+                    backup_once(cmdline)
                     cmdline.write_text(new, encoding="utf-8")
         if not dry_run:
             for unit in ("serial-getty@ttyS0.service", "serial-getty@ttyAMA0.service", "serial-getty@serial0.service"):

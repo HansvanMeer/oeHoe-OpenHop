@@ -42,7 +42,7 @@ from typing import Any, Optional
 
 from .. import __version__
 from ..core.config import (MAX_ACTIVE_MODEMS, AddonConfig, ConfigError, board_receivers, board_slots,
-                           openhop_radios_block, parse_config)
+                           openhop_radios_block, openhop_sensor_endpoint, parse_config)
 
 log = logging.getLogger("oehoe.plugin")
 
@@ -340,11 +340,17 @@ def manage_openhop(cfg: AddonConfig, mode: str, paths: PluginPaths, openhop_conf
     if mode == "off":
         return info
     if mode == "restore":
-        first = oc.first_backup(paths.backups)
-        if first is None:
-            info["error"] = "no backup from before the plugin"
+        api = openhop_sensor_endpoint(cfg)
+        try:
+            first = oc.first_backup(paths.backups)
+            if first is None:
+                info["error"] = "no backup from before the plugin"
+                return info
+            oc.restore_managed_keys(first, openhop_config, paths.backups,
+                                    sensor_endpoints={oc.endpoint_key(api["host"], api["port"])} - {None})
+        except (OSError, ValueError) as exc:  # reported on the page, as for "auto"
+            info["error"] = f"{type(exc).__name__}: {exc}"
             return info
-        oc.restore_managed_keys(first, openhop_config, paths.backups)
         info.update(restored_from=str(first), restart=restart())
         return info
     try:
@@ -366,6 +372,7 @@ def manage_openhop(cfg: AddonConfig, mode: str, paths: PluginPaths, openhop_conf
 def write_runtime(paths: PluginPaths, doc: dict[str, Any]) -> None:
     doc = dict(doc, updated=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"), version=__version__)
     text = json.dumps(doc, indent=1, default=str)
+    tmp = None
     try:
         paths.data.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".runtime-", dir=str(paths.data))
@@ -373,6 +380,11 @@ def write_runtime(paths: PluginPaths, doc: dict[str, Any]) -> None:
             fh.write(text)
         os.replace(tmp, paths.runtime_file)
     except OSError as exc:
+        if tmp is not None:  # a failed write leaves no temporary file behind
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         log.warning("runtime.json cannot be written: %s", exc)
 
 
@@ -622,6 +634,10 @@ async def run_plugin(paths: PluginPaths, *, openhop_config: Path = OPENHOP_CONFI
     mode = str(plugin.get("openhop_config", "auto"))
     if mode == "restore":
         info = manage_openhop(cfg, mode, paths, openhop_config, restart)
+        if "error" in info:
+            return await _idle(paths, dict(common, state="restore_failed", openhop=info,
+                                           error="OpenHop's radio settings were not restored; the hardware is not used"),
+                               stop)
         return await _idle(paths, dict(common, state="restored", openhop=info,
                                        error="OpenHop got its radio settings back; the hardware is not used"), stop)
     if check:

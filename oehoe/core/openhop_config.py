@@ -23,6 +23,8 @@ from typing import Any, Optional
 
 import yaml
 
+from .config import not_a_mapping, yaml_error_line
+
 log = logging.getLogger(__name__)
 
 DEFAULT_OPENHOP_CONFIG = Path("/etc/openhop_repeater/config.yaml")
@@ -30,6 +32,12 @@ DEFAULT_BACKUP_DIR = Path("/var/backups/oehoe")
 # Per TCP port the name oeHoe last gave its radio in OpenHop (in the backup directory): tells a new
 # name in oeHoe (the radio in OpenHop is renamed) from a new name given in OpenHop (that one stays).
 RADIO_NAMES_FILE = "radio_names.json"
+# Where oeHoe's sensors in OpenHop point (host and port of oeHoe's API), as oeHoe last wrote
+# them (in the backup directory): so a sensor that still points at an older port or address
+# of oeHoe is found again, and sensors of others never count as oeHoe's.
+SENSOR_ENDPOINTS_FILE = "sensor_endpoints.json"
+# oeHoe's own API port when nothing else is known (restoring without a record).
+DEFAULT_API_ENDPOINT = ("127.0.0.1", 5065)
 
 # radio_type and modem_tcp at the top level point the legacy single-radio paths
 # of OpenHop at the first virtual modem as well, so nothing tries to open an
@@ -65,9 +73,13 @@ def _find_radio(entries: list[Any], want: dict[str, Any]) -> Optional[int]:
 
 FAN_OUT_KEYS = ("repeat_on_ingress", "origin_tx", "local_tx_mode")
 
-# Sensors of oeHoe in OpenHop: type openhop_modem on this machine, reading
-# oeHoe's /api/stats or /api/sensors/<id>. Other sensors are left alone.
+# Sensors of oeHoe in OpenHop: type openhop_modem, reading oeHoe's /api/stats or
+# /api/sensors/<id> at the host and port of oeHoe's API (now or as oeHoe last wrote
+# them). Other sensors, also an openhop_modem sensor of another service on this
+# machine, are left alone.
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+Endpoint = tuple[str, int]
 
 
 def _sensor_endpoint(definition: dict[str, Any]) -> str:
@@ -75,24 +87,51 @@ def _sensor_endpoint(definition: dict[str, Any]) -> str:
     return str(settings.get("endpoint") or "/api/stats")
 
 
-def is_oehoe_sensor(definition: Any) -> bool:
+def endpoint_key(host: Any, port: Any) -> Optional[Endpoint]:
+    """Host and port in one form (the loopback names as 127.0.0.1); None without a valid port."""
+    try:
+        number = int(port)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(port, bool) or not 0 < number < 65536:
+        return None
+    name = str(host or "").strip().lower()
+    return ("127.0.0.1" if name in _LOOPBACK else name), number
+
+
+def is_oehoe_sensor(definition: Any, endpoints: set[Endpoint]) -> bool:
+    """Whether a sensor definition is oeHoe's: ``endpoints`` are the hosts and ports of oeHoe's API."""
     if not isinstance(definition, dict) or str(definition.get("type", "")).strip().lower() != "openhop_modem":
         return False
     settings = definition.get("settings") if isinstance(definition.get("settings"), dict) else {}
-    if str(settings.get("host") or "") not in _LOOPBACK:
+    if endpoint_key(settings.get("host"), settings.get("port")) not in endpoints:
         return False
     endpoint = _sensor_endpoint(definition)
     return endpoint == "/api/stats" or endpoint.startswith("/api/sensors/")
 
 
-def _merge_sensors(merged: dict[str, Any], wanted: list[dict[str, Any]]) -> None:
+def block_sensor_endpoints(block: dict[str, Any]) -> set[Endpoint]:
+    """The host and port of oeHoe's API in a block: ``sensor_endpoint`` and the wanted sensors."""
+    found = []
+    if isinstance(block.get("sensor_endpoint"), dict):
+        found.append(endpoint_key(block["sensor_endpoint"].get("host"), block["sensor_endpoint"].get("port")))
+    for want in block.get("sensors") or []:
+        settings = want.get("settings") if isinstance(want, dict) and isinstance(want.get("settings"), dict) else {}
+        found.append(endpoint_key(settings.get("host"), settings.get("port")))
+    return {e for e in found if e is not None}
+
+
+def _merge_sensors(merged: dict[str, Any], wanted: list[dict[str, Any]], endpoints: set[Endpoint]) -> None:
     """Put oeHoe's sensor definitions into OpenHop's ``sensors`` section.
 
-    A definition of oeHoe is found again by its endpoint. How to reach oeHoe
-    (host, port, endpoint, login) comes from oeHoe; the name, on/off and poll
-    interval chosen in OpenHop stay (a name that is still the default follows it). Definitions of oeHoe that are no longer
-    wanted go; other sensors stay. Without a ``sensors`` section one is made
-    and switched on; a section that is switched off stays off.
+    A definition of oeHoe is found again by its endpoint, among the sensors
+    that point at oeHoe's API (``endpoints``: its host and port now and as
+    oeHoe last wrote them). How to reach oeHoe (host, port, endpoint, login)
+    comes from oeHoe; the name, on/off and poll interval chosen in OpenHop stay
+    (a name that is still the default follows it). Definitions of oeHoe that
+    are no longer wanted go, and so does a second one for the same endpoint;
+    other sensors stay. Without a ``sensors`` section one is made and switched
+    on; a section that is switched off stays off.
     """
     section = merged.get("sensors")
     if not isinstance(section, dict):
@@ -104,10 +143,20 @@ def _merge_sensors(merged: dict[str, Any], wanted: list[dict[str, Any]]) -> None
     current = section.get("definitions")
     definitions = list(current) if isinstance(current, list) else []
     wanted_endpoints = {_sensor_endpoint(w) for w in wanted}
-    definitions = [d for d in definitions if not is_oehoe_sensor(d) or _sensor_endpoint(d) in wanted_endpoints]
+    kept: list[Any] = []
+    seen: set[str] = set()
+    for d in definitions:
+        if is_oehoe_sensor(d, endpoints):
+            endpoint = _sensor_endpoint(d)
+            if endpoint not in wanted_endpoints or endpoint in seen:
+                continue  # no longer wanted, or a second one for the same endpoint
+            seen.add(endpoint)
+        kept.append(d)
+    definitions = kept
     for want in wanted:
         endpoint = _sensor_endpoint(want)
-        idx = next((i for i, d in enumerate(definitions) if is_oehoe_sensor(d) and _sensor_endpoint(d) == endpoint), None)
+        idx = next((i for i, d in enumerate(definitions)
+                    if is_oehoe_sensor(d, endpoints) and _sensor_endpoint(d) == endpoint), None)
         if idx is None:
             definitions.append(copy.deepcopy(want))
             continue
@@ -132,11 +181,11 @@ def _merge_sensors(merged: dict[str, Any], wanted: list[dict[str, Any]]) -> None
     merged["sensors"] = section
 
 
-def remove_oehoe_sensors(config: dict[str, Any]) -> None:
-    """Take oeHoe's sensor definitions out of an OpenHop configuration."""
+def remove_oehoe_sensors(config: dict[str, Any], endpoints: set[Endpoint]) -> None:
+    """Take oeHoe's sensor definitions (those at ``endpoints``) out of an OpenHop configuration."""
     section = config.get("sensors")
     if isinstance(section, dict) and isinstance(section.get("definitions"), list):
-        section["definitions"] = [d for d in section["definitions"] if not is_oehoe_sensor(d)]
+        section["definitions"] = [d for d in section["definitions"] if not is_oehoe_sensor(d, endpoints)]
 
 
 def _fan_out(fabric: dict[str, Any], radio_count: int, overrides: dict[str, Any]) -> None:
@@ -163,7 +212,8 @@ def _fan_out(fabric: dict[str, Any], radio_count: int, overrides: dict[str, Any]
 
 
 def merge_block(openhop: dict[str, Any], block: dict[str, Any],
-                written: Optional[dict[str, str]] = None) -> dict[str, Any]:
+                written: Optional[dict[str, str]] = None,
+                sensor_endpoints: Optional[set[Endpoint]] = None) -> dict[str, Any]:
     """Return a new OpenHop configuration with the addon's block merged in.
 
     OpenHop owns the air settings of each radio: for a radio that
@@ -176,6 +226,9 @@ def merge_block(openhop: dict[str, Any], block: dict[str, Any],
     The name: a radio found by its port under another name gets the modem's name from oeHoe (the
     page of oeHoe sets the name in OpenHop), unless only OpenHop renamed it: ``written`` (port ->
     name oeHoe last wrote) still holds the modem's name then. ``fabric.default_radio`` follows.
+
+    The sensors: only those at oeHoe's API count as oeHoe's, at the host and port in the
+    block and at ``sensor_endpoints`` (where oeHoe last pointed them).
     """
     merged = copy.deepcopy(openhop)
     renamed: dict[str, str] = {}
@@ -248,7 +301,8 @@ def merge_block(openhop: dict[str, Any], block: dict[str, Any],
     _fan_out(fabric, len(entries), block.get("fabric_overrides") or {})
     merged["fabric"] = fabric
     if "sensors" in block:
-        _merge_sensors(merged, list(block.get("sensors") or []))
+        endpoints = block_sensor_endpoints(block) | set(sensor_endpoints or ())
+        _merge_sensors(merged, list(block.get("sensors") or []), endpoints)
     if isinstance(block.get("gps"), dict):
         # Only the source (on, serial, device, speed); the rest of OpenHop's GPS settings stays.
         gps = dict(merged["gps"]) if isinstance(merged.get("gps"), dict) else {}
@@ -259,6 +313,27 @@ def merge_block(openhop: dict[str, Any], block: dict[str, Any],
     if release and current_gps and current_gps.get("enabled") and current_gps.get("device") == release:
         merged["gps"] = dict(current_gps, enabled=False)  # the board's GPS, switched off in oeHoe
     return merged
+
+
+def _parse_mapping(text: str, path: Path, what: str) -> dict[str, Any]:
+    """The YAML text of a file that must hold a mapping (an OpenHop configuration or a backup of one).
+
+    Anything else, also an empty file or a root such as ``[]``, ``false`` or ``0``, is
+    refused with a ValueError before anything is changed. The message names only the
+    line of a syntax error, never the text: the file holds keys and passwords.
+    """
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{what} ({path}) is not valid YAML{yaml_error_line(exc)}; nothing was changed") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{what} ({path}) is {not_a_mapping(data)}; nothing was changed")
+    return data
+
+
+def _load_mapping(path: Path, what: str) -> dict[str, Any]:
+    """Read a YAML file that must hold a mapping (``_parse_mapping``)."""
+    return _parse_mapping(path.read_text(encoding="utf-8"), path, what)
 
 
 def _dump(data: dict[str, Any]) -> str:
@@ -326,19 +401,18 @@ def apply(
     """
     if not path.exists():
         raise FileNotFoundError(f"the OpenHop configuration ({path}) does not exist; is OpenHop installed?")
-    current = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if not isinstance(current, dict):
-        raise ValueError(f"{path} is not a YAML mapping")
-    merged = merge_block(current, block, read_radio_names(backup_dir))
+    current = _load_mapping(path, "the OpenHop configuration")
+    merged = merge_block(current, block, read_radio_names(backup_dir), read_sensor_endpoints(backup_dir))
     text = _dump(merged)
     if dry_run:
         return text, None
-    if merged == current:
-        write_radio_names(backup_dir, block)
-        return text, None
-    saved = backup(path, backup_dir)
-    _atomic_write(path, text)
+    if merged != current:
+        saved: Path | None = backup(path, backup_dir)
+        _atomic_write(path, text)
+    else:
+        saved = None
     write_radio_names(backup_dir, block)
+    write_sensor_endpoints(backup_dir, block_sensor_endpoints(block))
     return text, saved
 
 
@@ -361,12 +435,33 @@ def write_radio_names(backup_dir: Path, block: dict[str, Any]) -> None:
         log.warning("cannot write %s: %s", backup_dir / RADIO_NAMES_FILE, exc)
 
 
+def read_sensor_endpoints(backup_dir: Path) -> set[Endpoint]:
+    """Where oeHoe last pointed its sensors in OpenHop (host and port); empty before the first write."""
+    try:
+        data = json.loads((backup_dir / SENSOR_ENDPOINTS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    items = data.get("endpoints") if isinstance(data, dict) else None
+    found = (endpoint_key(*item) for item in items or [] if isinstance(item, list) and len(item) == 2)
+    return {e for e in found if e is not None}
+
+
+def write_sensor_endpoints(backup_dir: Path, endpoints: set[Endpoint]) -> None:
+    """Remember where oeHoe's sensors point; a failure only costs that memory (a warning)."""
+    if not endpoints:
+        return
+    text = json.dumps({"endpoints": [list(e) for e in sorted(endpoints)]}, indent=1) + "\n"
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write(backup_dir / SENSOR_ENDPOINTS_FILE, text)
+    except OSError as exc:
+        log.warning("cannot write %s: %s", backup_dir / SENSOR_ENDPOINTS_FILE, exc)
+
+
 def restore(backup_file: Path, path: Path = DEFAULT_OPENHOP_CONFIG) -> None:
-    """Restore a backup of the OpenHop configuration completely."""
+    """Restore a backup of the OpenHop configuration completely: the text that was checked."""
     text = backup_file.read_text(encoding="utf-8")
-    data = yaml.safe_load(text)
-    if not isinstance(data, dict):
-        raise ValueError(f"{backup_file} is not a YAML mapping")
+    _parse_mapping(text, backup_file, "the backup")
     _atomic_write(path, text)
 
 
@@ -374,17 +469,28 @@ def restore_managed_keys(
     backup_file: Path,
     path: Path = DEFAULT_OPENHOP_CONFIG,
     backup_dir: Path = DEFAULT_BACKUP_DIR,
+    sensor_endpoints: Optional[set[Endpoint]] = None,
 ) -> Path:
     """Restore only the keys the addon manages (``MANAGED_KEYS``) from a backup.
 
     Other settings the user changed in OpenHop in the meantime are kept, and of
-    the sensors only oeHoe's own definitions go. The current state is
-    backed up first as well.
+    the sensors only oeHoe's own definitions go: those at the host and port of
+    oeHoe's API, as recorded in ``backup_dir`` and given in ``sensor_endpoints``
+    (without either, oeHoe's default port). A backup or configuration that is
+    not a YAML mapping is refused before anything changes. For a broken
+    configuration the message points to the full restore: only oeHoe's keys
+    would leave OpenHop without the rest of its settings. The current state
+    is backed up first as well.
     """
-    original = yaml.safe_load(backup_file.read_text(encoding="utf-8")) or {}
-    current = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if not isinstance(original, dict) or not isinstance(current, dict):
-        raise ValueError("the configuration is not a YAML mapping")
+    original = _load_mapping(backup_file, "the backup")
+    try:
+        current = _load_mapping(path, "the OpenHop configuration")
+    except ValueError as exc:
+        raise ValueError(f"{exc}. Repair it, or put back the whole backup: "
+                         f"oehoe-radio restore-openhop-config --full --backup {backup_file}") from None
+    endpoints = read_sensor_endpoints(backup_dir) | set(sensor_endpoints or ())
+    if not endpoints:
+        endpoints = {DEFAULT_API_ENDPOINT}
     saved = backup(path, backup_dir)
     for key in MANAGED_KEYS:
         if key in original:
@@ -401,7 +507,7 @@ def restore_managed_keys(
             else:
                 gps.pop(key, None)
         current["gps"] = gps
-    remove_oehoe_sensors(current)
+    remove_oehoe_sensors(current, endpoints)
     _atomic_write(path, _dump(current))
     return saved
 

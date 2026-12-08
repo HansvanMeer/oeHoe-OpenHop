@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "oehoe",
   "name": "oeHoe-OpenHop",
-  "version": "0.17.2",
+  "version": "0.17.3",
   "description": "Multi-channel LoRa hardware as OpenHop radios: one TCP modem per channel. Works with the SenseCAP M1 and the Seeed WM1302. Noncommercial license.",
   "runtime": {
     "type": "python",
