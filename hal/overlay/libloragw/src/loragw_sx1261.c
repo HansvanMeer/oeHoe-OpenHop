@@ -1075,7 +1075,7 @@ int sx1261_lora_rx_restart_light(void) {
     if (err != LGW_REG_SUCCESS) goto cleanup;
 
     /* Step 10: Set DIO/IRQ params - enable RxDone, Timeout, CRC error */
-    buff[0] = 0x00; buff[1] = 0x62;  /* IRQ mask: RxDone | Timeout | CRCErr */
+    buff[0] = 0x00; buff[1] = 0x62;  /* IRQ mask: RxDone (0x02) | HeaderErr (0x20) | CrcErr (0x40) */
     buff[2] = 0x00; buff[3] = 0x02;  /* DIO1: RxDone */
     buff[4] = 0x00; buff[5] = 0x00;  /* DIO2: none */
     buff[6] = 0x00; buff[7] = 0x00;  /* DIO3: none */
@@ -2232,6 +2232,7 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
     static uint32_t last_nonzero_irq = 0;
     static uint8_t not_rx_checks = 0;  /* oeHoe: checks in a row that found the chip out of RX */
     static uint32_t rx_stalls = 0;     /* oeHoe: how often the LoRa RX had stopped and was restarted */
+    static uint32_t header_errors = 0; /* oeHoe: header errors (IRQ bit 5, without RxDone) since the start */
     int chip_mode = -1;                /* oeHoe: read every 100th call (about once a second); -1: not read */
 
     if (pkt_data == NULL || max_pkt == 0) {
@@ -2270,20 +2271,41 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
             int e_err = sx1261_reg_r(SX1261_GET_DEVICE_ERRORS, e, 3);
             int r_err = sx1261_reg_r(SX1261_GET_RSSI_INST, r, 2);
             int g_err = sx1261_reg_r(SX1261_READ_REGISTER, g, 4);
-            printf("SX1261-DIAG: fetch #%u mode=%d errors=0x%04X%s rssi_inst=%.1f dBm%s rx_gain=0x%02X%s\n",
+            printf("SX1261-DIAG: fetch #%u mode=%d errors=0x%04X%s rssi_inst=%.1f dBm%s rx_gain=0x%02X%s header_errors=%u\n",
                    fetch_count, chip_mode,
                    (unsigned)((e[1] << 8) | e[2]), (e_err == LGW_REG_SUCCESS) ? "" : " (read failed)",
                    -r[1] / 2.0, (r_err == LGW_REG_SUCCESS) ? "" : " (read failed)",
-                   g[3], (g_err == LGW_REG_SUCCESS) ? "" : " (read failed)");
+                   g[3], (g_err == LGW_REG_SUCCESS) ? "" : " (read failed)", header_errors);
         }
     }
     if (irq_status != 0) {
         last_nonzero_irq = fetch_count;
-        printf("SX1261-DBG: fetch #%u IRQ=0x%04X (preamble=%d sync=%d hdr=%d rxdone=%d crc=%d)\n",
+        /* oeHoe: the bits of the SX126x (datasheet table 13-29); "sync" was read from bit 1 (RxDone),
+           and the header error was not shown at all */
+        printf("SX1261-DBG: fetch #%u IRQ=0x%04X (preamble=%d sync=%d hdr=%d hdr_err=%d rxdone=%d crc=%d)\n",
                fetch_count, irq_status,
-               (irq_status >> 2) & 1, (irq_status >> 1) & 1,
-               (irq_status >> 4) & 1, (irq_status >> 1) & 1,
-               (irq_status >> 6) & 1);
+               (irq_status >> 2) & 1, (irq_status >> 3) & 1,
+               (irq_status >> 4) & 1, (irq_status >> 5) & 1,
+               (irq_status >> 1) & 1, (irq_status >> 6) & 1);
+    }
+
+    /* oeHoe: a header error (bit 5) comes without RxDone. The flags were only cleared together with a
+       packet, so a header error stayed set until the next one. Clear the flags and start the RX again;
+       the packet with the broken header is lost anyway. (Header errors came with most silences of the
+       side radio, but as a sign of them: its noise had gone up about 20 dB, see radio_1 in hal_config.) */
+    if ((irq_status & SX1261_IRQ_HEADER_ERR) && !(irq_status & SX1261_IRQ_RX_DONE)) {
+        header_errors++;
+        buff[0] = (SX1261_IRQ_ALL >> 8) & 0xFF;
+        buff[1] = (SX1261_IRQ_ALL >> 0) & 0xFF;
+        sx1261_reg_w(SX1261_CLR_IRQ_STATUS, buff, 2);
+        if (sx1261_lora_rx_enabled && !sx1261_tx_inhibit_rx && !sx1261_cad_reset_needed) {
+            sx1261_lora_rx_restart_light();
+        }
+        if ((header_errors == 1) || (header_errors % 100 == 0)) {
+            printf("WARNING: SX1261 LoRa RX: header error (%u %s since the start); flags cleared and RX started again\n",
+                   header_errors, (header_errors == 1) ? "time" : "times");
+        }
+        return 0;
     }
 
     /* Check if RxDone is asserted */

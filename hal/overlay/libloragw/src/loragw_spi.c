@@ -44,6 +44,7 @@ License: Revised BSD License, see LICENSE.TXT file include in the project
 #include <unistd.h>     /* lseek, close */
 #include <fcntl.h>      /* open */
 #include <string.h>     /* memset */
+#include <errno.h>      /* errno (oeHoe: the reason of a refused SPI message) */
 
 #include <sys/ioctl.h>
 #include <linux/spi/spidev.h>
@@ -71,11 +72,15 @@ License: Revised BSD License, see LICENSE.TXT file include in the project
 #define READ_ACCESS     0x00
 #define WRITE_ACCESS    0x80
 
-/* oeHoe: at most 4096 bytes per spidev message, the default
-   spidev.bufsiz, so that no kernel parameter is needed: 4093 data bytes plus the
-   3-byte write header. lgw_mem_wb/lgw_mem_rb split longer transfers (such as the
-   8192-byte AGC and ARB firmware) and move the address on per chunk. */
-#define LGW_BURST_CHUNK     4093
+/* oeHoe: every spidev message fits the default spidev.bufsiz of 4096 bytes, so that
+   no kernel parameter is needed. spidev copies each transfer of a message into its
+   bounce buffer at a multiple of ARCH_DMA_MINALIGN (128 bytes on arm64), so the
+   3-byte header of a burst write takes 128 bytes: 128 + 3968 = 4096. With 4093
+   bytes the write was refused (EMSGSIZE) and the AGC and ARB firmware were never
+   written; that only went unnoticed while the SX1302 still had them in its RAM.
+   lgw_mem_wb/lgw_mem_rb split longer transfers (such as the 8192-byte AGC and ARB
+   firmware) and move the address on per chunk. */
+#define LGW_BURST_CHUNK     3968
 
 /* Global SPI speed override for capture reads (0 = use default) */
 uint32_t lgw_spi_speed_override = 0;
@@ -306,6 +311,7 @@ int lgw_spi_rmw(void *com_target, uint8_t spi_mux_target, uint16_t address, uint
 /* Burst (multiple-byte) write */
 int lgw_spi_wb(void *com_target, uint8_t spi_mux_target, uint16_t address, const uint8_t *data, uint16_t size) {
     int spi_device;
+    int a;
     uint8_t command[3];
     uint8_t command_size;
     struct spi_ioc_transfer k[2];
@@ -341,7 +347,12 @@ int lgw_spi_wb(void *com_target, uint8_t spi_mux_target, uint16_t address, const
         offset = i * LGW_BURST_CHUNK;
         k[1].tx_buf = (unsigned long)(data + offset);
         k[1].len = chunk_size;
-        byte_transfered += (ioctl(spi_device, SPI_IOC_MESSAGE(2), &k) - k[0].len );
+        a = ioctl(spi_device, SPI_IOC_MESSAGE(2), &k);
+        if (a < 0) {  /* oeHoe: say why, for example a message too long for spidev.bufsiz */
+            printf("ERROR: SPI burst write of %d bytes refused: %s\n", chunk_size, strerror(errno));
+            return LGW_SPI_ERROR;
+        }
+        byte_transfered += (a - k[0].len );
         DEBUG_PRINTF("BURST WRITE: to trans %d # chunk %d # transferred %d \n", size_to_do, chunk_size, byte_transfered);
         size_to_do -= chunk_size; /* subtract the quantity of data already transferred */
     }
@@ -361,6 +372,7 @@ int lgw_spi_wb(void *com_target, uint8_t spi_mux_target, uint16_t address, const
 /* Burst (multiple-byte) read */
 int lgw_spi_rb(void *com_target, uint8_t spi_mux_target, uint16_t address, uint8_t *data, uint16_t size) {
     int spi_device;
+    int a;
     uint8_t command[4];
     uint8_t command_size;
     struct spi_ioc_transfer k[2];
@@ -402,7 +414,12 @@ int lgw_spi_rb(void *com_target, uint8_t spi_mux_target, uint16_t address, uint8
             k[0].speed_hz = lgw_spi_speed_override;
             k[1].speed_hz = lgw_spi_speed_override;
         }
-        byte_transfered += (ioctl(spi_device, SPI_IOC_MESSAGE(2), &k) - k[0].len );
+        a = ioctl(spi_device, SPI_IOC_MESSAGE(2), &k);
+        if (a < 0) {  /* oeHoe: say why, for example a message too long for spidev.bufsiz */
+            printf("ERROR: SPI burst read of %d bytes refused: %s\n", chunk_size, strerror(errno));
+            return LGW_SPI_ERROR;
+        }
+        byte_transfered += (a - k[0].len );
         DEBUG_PRINTF("BURST READ: to trans %d # chunk %d # transferred %d \n", size_to_do, chunk_size, byte_transfered);
         size_to_do -= chunk_size;  /* subtract the quantity of data already transferred */
     }

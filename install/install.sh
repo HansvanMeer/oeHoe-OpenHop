@@ -168,6 +168,36 @@ boot_set() {
     REBOOT_REQUIRED=1
 }
 
+# Settings for one family of models only, such as core_freq_min=500 for a Pi 4: in a
+# [section] at the end of config.txt. The same code as the plugin's setup
+# (MODEL_BOOT_SETTINGS in oehoe/plugin/setup.py); an older line of oeHoe for every
+# model moves into that section.
+boot_set_for_models() {
+    local rc=0
+    python3 -I - "$SRC" "$BOOT_CONFIG" "$DRY_RUN" <<'PY' || rc=$?
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from oehoe.plugin.setup import MODEL_BOOT_SETTINGS, boot_set_for_model, replace_file
+config, dry_run = Path(sys.argv[2]), sys.argv[3] == "1"
+text = config.read_text(encoding="utf-8")
+changed_any = False
+for section, key, value, comment in MODEL_BOOT_SETTINGS:
+    text, changed = boot_set_for_model(text, section, key, value, comment)
+    if changed:
+        changed_any = True
+        print(f"+ {config}: {key}={value} under [{section}] (only for those models)")
+if changed_any and not dry_run:
+    replace_file(config, text)  # next to the file, then renamed over it: a full disk leaves it whole
+sys.exit(10 if changed_any else 0)
+PY
+    case $rc in
+        0) ;;
+        10) REBOOT_REQUIRED=1 ;;
+        *) warn "could not put the settings for one family of models in $BOOT_CONFIG" ;;
+    esac
+}
+
 if [[ $TUNE_SYSTEM -eq 1 ]]; then
     info "System settings for SPI, I2C, watchdog and journald"
     if [[ -f "$BOOT_CONFIG" ]]; then
@@ -177,8 +207,8 @@ if [[ $TUNE_SYSTEM -eq 1 ]]; then
         fi
         boot_set dtparam=spi on "oehoe: SPI for the concentrator"
         boot_set dtparam=i2c_arm on "oehoe: I2C for the concentrator temperature sensor"
-        boot_set core_freq_min 500 "oehoe: fixed VPU clock for a stable SPI clock"
         boot_set gpu_mem 16 "oehoe: minimal GPU memory, the Pi runs headless"
+        boot_set_for_models
     else
         warn "no config.txt found; enable SPI and I2C yourself"
     fi

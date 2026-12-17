@@ -721,7 +721,14 @@ def generate_hal_config(
             "tx_gain_lut": board_tx_gain_lut(board),
         })
     radio_1_conf = {
-        "enable": True,
+        # Radio B only runs as the LoRa receiver of channel G; no other channel uses radio 1. Left on in
+        # the I/Q mode of the HAL, with the fixed AGC gain the SX1302 leaves in it, an SX1250 oscillator
+        # near channel E can make the side radio deaf within minutes: the noise it measures goes up about
+        # 20 dB until it is reset. That was seen with radio A and B 182 kHz from channel E as well.
+        # It stays on where the board needs it otherwise: as the clock of the SX1302 (clksrc 1, then
+        # lgw_start fails without it) or to transmit (tx_enable). None of the current profiles does.
+        "enable": (bool(radio_b_lora.get("enable")) or bool(radio_1["tx_enable"])
+                   or int(board_conf.get("clksrc", 0)) == 1),
         "type": radio_1["type"],
         "freq": center,
         "rssi_offset": radio_1["rssi_offset"],

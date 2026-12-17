@@ -58,12 +58,24 @@ Not tested yet, but they should work: the SenseCAP M1 for 915 MHz, and the Seeed
 
 ## What you need
 
-- A Raspberry Pi with the **64-bit** Raspberry Pi OS. Tested: Raspberry Pi OS trixie, 64-bit and headless, on a Raspberry Pi 4. Not tested yet: a Raspberry Pi 3B.
+- A Raspberry Pi with the **64-bit** Raspberry Pi OS: see [Which Raspberry Pi](#which-raspberry-pi). Tested with Raspberry Pi OS trixie, 64-bit and headless.
 - One of the boards above.
 - OpenHop 1.1.5 or newer, installed with its own installer.
 
 > [!IMPORTANT]
 > The plugin only runs on the 64-bit Raspberry Pi OS. Check it with `dpkg --print-architecture`: it must say `arm64`. `uname -m` is not enough, because the 32-bit system can run a 64-bit kernel.
+
+### Which Raspberry Pi
+
+| Raspberry Pi | Works? |
+|---|---|
+| Pi 4 Model B, Pi 3 Model B+ | Yes, tested |
+| Pi 400, Compute Module 4, Pi 3 Model B | Not tested, but they should work: they have the processor of a tested model |
+| Pi Zero 2 W, Pi 3 Model A+ | Not tested yet: they have only 512 MB of memory |
+| Pi 5, Pi 500, Compute Module 5 | Not tested yet: they have a different chip for the pins (RP1) |
+| Pi 1, Pi Zero, Pi Zero W, Pi 2 Model B | No: they have no 64-bit processor (only the rare Pi 2 Model B v1.2 has one) |
+
+The wiki says more about each of them: [Which Raspberry Pi](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels#which-raspberry-pi).
 
 ## Installation
 

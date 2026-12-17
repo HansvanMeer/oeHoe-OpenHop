@@ -6,7 +6,8 @@ What the plugin cannot do as the user ``repeater``:
 
 - SPI and I2C on in ``config.txt`` (the concentrator and its temperature sensor;
   without that sensor ``lgw_start`` fails), and a fixed VPU clock (``core_freq_min``)
-  for a stable SPI clock on the Pi 4;
+  for a stable SPI clock on the Pi 4, in a ``[pi4]`` section: a Pi 3 keeps its own
+  core clock;
 - on a board whose side radio has its chip select on another pin than CE1,
   the overlay that moves CS1 there (``dtoverlay=spi0-2cs,cs1_pin=6``, for
   example), so ``/dev/spidev0.1`` reaches it;
@@ -50,8 +51,16 @@ SERIAL_CONSOLES = ("serial0", "serial1", "ttyAMA0", "ttyS0")
 BOOT_SETTINGS = (
     ("dtparam=spi", "on", "oeHoe: SPI for the concentrator"),
     ("dtparam=i2c_arm", "on", "oeHoe: I2C for the temperature sensor of the concentrator"),
-    ("core_freq_min", "500", "oeHoe: fixed VPU clock for a stable SPI clock"),
 )
+# Settings for one family of models only: (section of config.txt, key, value, comment).
+# core_freq_min=500 is the VPU clock of a Pi 4 (BCM2711); the SPI clock is derived from it.
+# A Pi 3 keeps its own core clock: with the CPU governor "performance" (oehoe-tune) it stays
+# at its maximum (400 MHz on a Pi 3B+, measured), and 500 is more than its VPU is made for.
+MODEL_BOOT_SETTINGS = (
+    ("pi4", "core_freq_min", "500", "oeHoe: fixed VPU clock for a stable SPI clock (Pi 4 only)"),
+)
+# The comment above core_freq_min=500 for every model, as setup wrote it up to 0.17.3.
+OLD_CORE_FREQ_COMMENT = re.compile(r"#\s*oehoe:\s*fixed VPU clock for a stable SPI clock\s*$", re.I)
 BACKUP_SUFFIX = ".before-oehoe"  # the copy of a boot file from before oeHoe's first change
 OLD_BACKUP_SUFFIXES = (".voor-oehoe",)  # the name of that copy up to 0.17.2
 MODULES_LOAD = Path("/etc/modules-load.d/oehoe.conf")
@@ -313,6 +322,54 @@ def boot_overlay(text: str, name: str, params: str, comment: str) -> tuple[str, 
     return text.rstrip("\n") + "\n\n" + block, True
 
 
+def replace_file(path: Path, text: str) -> None:
+    """Write ``text`` to a new file next to ``path`` and rename it over ``path``: a full disk or another
+    error leaves the old file whole (and the new one is removed)."""
+    tmp = path.with_name(path.name + ".oehoe-new")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def boot_set_for_model(text: str, section: str, key: str, value: str, comment: str) -> tuple[str, bool]:
+    """Put ``key=value`` in config.txt for the models of ``[section]`` only, in a block at the end:
+    ``[section]``, the comment and the line, then ``[all]``, so that what follows applies to every
+    model again. Nothing changes when that line is already in such a section. The same line for
+    every model with oeHoe's old comment above it (setup up to 0.17.3) moves into the block; a
+    line of someone else stays, and on these models the block applies after it."""
+    line = f"{key}={value}"
+    lines = text.split("\n")
+    current = None
+    for raw in lines:
+        match = _SECTION.match(raw)
+        if match:
+            current = match.group(1).strip().lower()
+        elif current == section.lower() and re.fullmatch(rf"{re.escape(line)}\s*", raw):
+            return text, False
+    every = _for_every_model(lines)
+    for i, (raw, e) in enumerate(zip(lines, every)):
+        if e and re.fullmatch(rf"{re.escape(line)}\s*", raw) and i > 0 and OLD_CORE_FREQ_COMMENT.match(lines[i - 1].strip()):
+            end = i + 1
+            if end < len(lines) and not lines[end].strip() and i - 1 > 0 and not lines[i - 2].strip():
+                end += 1  # also the empty line that separated the old block
+            del lines[i - 1:end]
+            break
+    body = "\n".join(lines).rstrip("\n")
+    # Is a filter still open at the end? After an [all] not; after another section, or after an include
+    # (the included file can leave a filter open), it may be: then [all] first, so [section] stands alone.
+    open_filter = False
+    for raw in body.split("\n"):
+        match = _SECTION.match(raw)
+        if match:
+            open_filter = match.group(1).strip().lower() != "all"
+        elif re.match(r"\s*include\s", raw):
+            open_filter = True
+    reset = "[all]\n" if open_filter else ""
+    return body + f"\n\n{reset}[{section}]\n# {comment}\n{line}\n\n[all]\n", True
+
+
 def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Optional[str] = None,
               data: Optional[Path] = None) -> int:
     if os.geteuid() != 0 and not dry_run:
@@ -338,6 +395,19 @@ def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Option
             text, changed = boot_set(text, key, value, comment)
             if changed:
                 print(f"+ {config}: {key}={value}")
+        for section, key, value, comment in MODEL_BOOT_SETTINGS:
+            text, changed = boot_set_for_model(text, section, key, value, comment)
+            if changed:
+                print(f"+ {config}: {key}={value} under [{section}] (only for those models)")
+            for where, line in conditional_conflicts(text, key, value):
+                if where.lower() == section:
+                    print(f"Check {config}: under [{where}] there is also '{line}'; "
+                          "on those models the last of these lines applies")
+            lines = text.split("\n")
+            if any(e and re.fullmatch(rf"{re.escape(key)}={re.escape(value)}\s*", raw)
+                   for raw, e in zip(lines, _for_every_model(lines))):
+                print(f"Check {config}: '{key}={value}' also applies to every model there; "
+                      f"oeHoe only needs it under [{section}]")
         if cs_gpio is not None:
             text, changed = boot_overlay(
                 text, "spi0-2cs", f"cs1_pin={cs_gpio}",
@@ -362,7 +432,7 @@ def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Option
             reboot = True
             if not dry_run:
                 backup_once(config)
-                config.write_text(text, encoding="utf-8")
+                replace_file(config, text)
     if gps is not None:
         cmdline = next((p for p in CMDLINES if p.exists()), None)
         if cmdline is not None:
@@ -373,7 +443,7 @@ def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Option
                 reboot = True
                 if not dry_run:
                     backup_once(cmdline)
-                    cmdline.write_text(new, encoding="utf-8")
+                    replace_file(cmdline, new)
         if not dry_run:
             for unit in ("serial-getty@ttyS0.service", "serial-getty@ttyAMA0.service", "serial-getty@serial0.service"):
                 subprocess.run(["systemctl", "disable", "--now", unit], check=False, capture_output=True)
