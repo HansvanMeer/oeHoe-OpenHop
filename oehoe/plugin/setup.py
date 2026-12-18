@@ -333,29 +333,42 @@ def replace_file(path: Path, text: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def boot_set_for_model(text: str, section: str, key: str, value: str, comment: str) -> tuple[str, bool]:
-    """Put ``key=value`` in config.txt for the models of ``[section]`` only, in a block at the end:
-    ``[section]``, the comment and the line, then ``[all]``, so that what follows applies to every
-    model again. Nothing changes when that line is already in such a section. The same line for
-    every model with oeHoe's old comment above it (setup up to 0.17.3) moves into the block; a
-    line of someone else stays, and on these models the block applies after it."""
+def set_in_section(text: str, section: str, key: str, value: str) -> bool:
+    """Whether config.txt already has ``key=value`` in a ``[section]`` (such as ``[pi4]``)."""
     line = f"{key}={value}"
-    lines = text.split("\n")
     current = None
-    for raw in lines:
+    for raw in text.split("\n"):
         match = _SECTION.match(raw)
         if match:
             current = match.group(1).strip().lower()
         elif current == section.lower() and re.fullmatch(rf"{re.escape(line)}\s*", raw):
-            return text, False
+            return True
+    return False
+
+
+def boot_set_for_model(text: str, section: str, key: str, value: str, comment: str) -> tuple[str, bool]:
+    """Put ``key=value`` in config.txt for the models of ``[section]`` only, in a block at the end:
+    ``[section]``, the comment and the line, then ``[all]``, so that what follows applies to every
+    model again. The same line for every model with oeHoe's old comment above it (setup up to
+    0.17.3) goes first, also when ``[section]`` already has the line: then only that changes. A
+    line of someone else stays, and on these models the block applies after it. Nothing changes
+    when the line is already in such a section and oeHoe's old line is not there."""
+    line = f"{key}={value}"
+    lines = text.split("\n")
+    removed = False
     every = _for_every_model(lines)
     for i, (raw, e) in enumerate(zip(lines, every)):
         if e and re.fullmatch(rf"{re.escape(line)}\s*", raw) and i > 0 and OLD_CORE_FREQ_COMMENT.match(lines[i - 1].strip()):
             end = i + 1
-            if end < len(lines) and not lines[end].strip() and i - 1 > 0 and not lines[i - 2].strip():
-                end += 1  # also the empty line that separated the old block
+            if end < len(lines) and not lines[end].strip():
+                # also the empty line after it: setup up to 0.17.3 put one there whenever it put the block
+                # before the first dtoverlay= or [section] (at the end of the file, this is the last newline)
+                end += 1
             del lines[i - 1:end]
+            removed = True
             break
+    if set_in_section(text, section, key, value):
+        return ("\n".join(lines), True) if removed else (text, False)
     body = "\n".join(lines).rstrip("\n")
     # Is a filter still open at the end? After an [all] not; after another section, or after an include
     # (the included file can leave a filter open), it may be: then [all] first, so [section] stands alone.
@@ -384,6 +397,7 @@ def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Option
     cs_gpio = side_radio_cs_gpio(board)
     gps = board_gps(board)
     reboot = False
+    checks = 0  # lines "Check ...": something oeHoe leaves to the owner
     config = next((p for p in BOOT_CONFIGS if p.exists()), None)
     if config is None:
         print("No config.txt found: switch on SPI and I2C yourself.")
@@ -396,16 +410,21 @@ def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Option
             if changed:
                 print(f"+ {config}: {key}={value}")
         for section, key, value, comment in MODEL_BOOT_SETTINGS:
+            already = set_in_section(text, section, key, value)
             text, changed = boot_set_for_model(text, section, key, value, comment)
-            if changed:
+            if changed and already:
+                print(f"- {config}: oeHoe's old {key}={value} for every model (under [{section}] it was already set)")
+            elif changed:
                 print(f"+ {config}: {key}={value} under [{section}] (only for those models)")
             for where, line in conditional_conflicts(text, key, value):
                 if where.lower() == section:
+                    checks += 1
                     print(f"Check {config}: under [{where}] there is also '{line}'; "
                           "on those models the last of these lines applies")
             lines = text.split("\n")
             if any(e and re.fullmatch(rf"{re.escape(key)}={re.escape(value)}\s*", raw)
                    for raw, e in zip(lines, _for_every_model(lines))):
+                checks += 1
                 print(f"Check {config}: '{key}={value}' also applies to every model there; "
                       f"oeHoe only needs it under [{section}]")
         if cs_gpio is not None:
@@ -426,6 +445,7 @@ def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Option
             wanted.append(("enable_uart", "1"))
         for key, value in wanted:
             for section, line in conditional_conflicts(text, key, value):
+                checks += 1
                 print(f"Check {config}: under [{section}] there is also '{line}'; "
                       "on those models that line applies too, after oeHoe's")
         if text != original:
@@ -471,6 +491,9 @@ def run_setup(*, dry_run: bool = False, user: str = "repeater", board_id: Option
         print("Done. Reboot the Pi to finish: sudo reboot")
     elif changed:
         print("Done; no reboot needed.")
+    elif checks:
+        # not "this Pi is ready" right after a line that asks to check something (review of 0.17.4)
+        print(f"Nothing changed; see the {'check' if checks == 1 else 'checks'} above.")
     else:
         print("Nothing to do: this Pi is ready for oeHoe.")
     return 0

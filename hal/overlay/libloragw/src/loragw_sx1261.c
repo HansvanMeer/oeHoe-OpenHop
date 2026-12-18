@@ -94,6 +94,14 @@ License: Revised BSD License, see LICENSE.TXT file include in the project
 #define SX1261_IRQ_CRC_ERR              0x0040  /* bit 6 */
 #define SX1261_IRQ_TIMEOUT              0x0200  /* bit 9 */
 
+/* oeHoe: the IRQs of the LoRa RX (channel E), the same at every start: RxDone, a header error and a CRC
+   error. The chip only flags an IRQ that is in this mask (SetDioIrqParams), so without the header error
+   the recovery in sx1261_lora_rx_fetch() never sees one. Up to 0.17.4 configure and start set 0x0056
+   (PreambleDetected and HeaderValid instead of HeaderErr) and only the light restart set 0x0062.
+   DIO1 gets only RxDone. */
+#define SX1261_LORA_RX_IRQ_MASK         (SX1261_IRQ_RX_DONE | SX1261_IRQ_HEADER_ERR | SX1261_IRQ_CRC_ERR)
+#define SX1261_LORA_RX_DIO1_MASK        SX1261_IRQ_RX_DONE
+
 /* SX126x LoRa sync word registers */
 #define SX1261_REG_LORA_SYNC_WORD_MSB   0x0740
 #define SX1261_REG_LORA_SYNC_WORD_LSB   0x0741
@@ -178,6 +186,20 @@ static int sx1261_write_rx_gain(void) {
     buff[1] = (SX1261_REG_RX_GAIN >> 0) & 0xFF;
     buff[2] = sx1261_lora_rx_boosted ? SX1261_RX_GAIN_BOOSTED : SX1261_RX_GAIN_POWER_SAVING;
     return sx1261_reg_w(SX1261_WRITE_REGISTER, buff, 3);
+}
+
+/* oeHoe: IRQ mask of the LoRa RX (channel E, SX1261_LORA_RX_IRQ_MASK),
+   the same in configure, start and the light restart. */
+static int sx1261_write_rx_irq_mask(void) {
+    uint8_t buff[8];
+
+    buff[0] = (SX1261_LORA_RX_IRQ_MASK >> 8) & 0xFF;   /* IrqMask */
+    buff[1] = (SX1261_LORA_RX_IRQ_MASK >> 0) & 0xFF;
+    buff[2] = (SX1261_LORA_RX_DIO1_MASK >> 8) & 0xFF;  /* DIO1 */
+    buff[3] = (SX1261_LORA_RX_DIO1_MASK >> 0) & 0xFF;
+    buff[4] = 0x00; buff[5] = 0x00;                     /* DIO2: none */
+    buff[6] = 0x00; buff[7] = 0x00;                     /* DIO3: none */
+    return sx1261_reg_w(SX1261_SET_DIO_IRQ_PARAMS, buff, 8);
 }
 
 /* oeHoe: power the TCXO through DIO3 (1.7 V, 5 ms start-up), only on boards
@@ -932,8 +954,14 @@ int sx1261_spectral_scan_status(lgw_spectral_scan_status_t * status) {
  * re-initialization that would block the capture thread.
  *
  * Total execution time: ~3-5ms (no wait_ms calls).
+ *
+ * oeHoe: quiet leaves out the lines of its own, also the ERROR line of a failure.
+ * sx1261_lora_rx_fetch() restarts the RX after a header error or a stall and reports that itself
+ * (a header error the first time and then every 100th); with these two lines each, a burst of header
+ * errors still filled the log (second opinion on 0.17.5). The other callers use
+ * sx1261_lora_rx_restart_light().
  */
-int sx1261_lora_rx_restart_light(void) {
+static int sx1261_lora_rx_restart(bool quiet) {
     /* oeHoe: first the reset that an earlier CAD still needs */
     if (sx1261_cad_reset_needed) {
         sx1261_cad_finish();
@@ -947,11 +975,11 @@ int sx1261_lora_rx_restart_light(void) {
     }
 
     if (sx1261_tx_inhibit_rx) {
-        printf("SX1261: LoRa RX restart INHIBITED (TX in progress)\n");
+        if (!quiet) printf("SX1261: LoRa RX restart INHIBITED (TX in progress)\n");
         return LGW_REG_SUCCESS; /* TX window active, don't restart RX */
     }
 
-    printf("SX1261: LoRa RX light restart (post-scan)\n");
+    if (!quiet) printf("SX1261: LoRa RX light restart (post-scan)\n");
 
     /* oeHoe: after a reset, first the image calibration for the band of channel E again
        (see sx1261_image_cal_needed), in STDBY_RC; with a TCXO first all blocks (see
@@ -1074,12 +1102,8 @@ int sx1261_lora_rx_restart_light(void) {
     err = sx1261_reg_w(SX1261_SET_BUFFER_BASE_ADDRESS, buff, 2);
     if (err != LGW_REG_SUCCESS) goto cleanup;
 
-    /* Step 10: Set DIO/IRQ params - enable RxDone, Timeout, CRC error */
-    buff[0] = 0x00; buff[1] = 0x62;  /* IRQ mask: RxDone (0x02) | HeaderErr (0x20) | CrcErr (0x40) */
-    buff[2] = 0x00; buff[3] = 0x02;  /* DIO1: RxDone */
-    buff[4] = 0x00; buff[5] = 0x00;  /* DIO2: none */
-    buff[6] = 0x00; buff[7] = 0x00;  /* DIO3: none */
-    err = sx1261_reg_w(SX1261_SET_DIO_IRQ_PARAMS, buff, 8);
+    /* Step 10: Set DIO/IRQ params - RxDone, header error, CRC error (oeHoe: as at the first start) */
+    err = sx1261_write_rx_irq_mask();
     if (err != LGW_REG_SUCCESS) goto cleanup;
 
     /* Step 11: Clear all IRQs */
@@ -1099,13 +1123,17 @@ int sx1261_lora_rx_restart_light(void) {
     err = sx1261_reg_w(SX1261_SET_RX, buff, 3);
     if (err != LGW_REG_SUCCESS) return err;
 
-    printf("SX1261: LoRa RX light restart complete\n"); /* oeHoe: no full calibration; the image calibration after a reset is above */
+    if (!quiet) printf("SX1261: LoRa RX light restart complete\n"); /* oeHoe: no full calibration; the image calibration after a reset is above */
     return LGW_REG_SUCCESS;
 
 cleanup:
     sx1261_com_set_write_mode(LGW_COM_WRITE_MODE_SINGLE);
-    printf("ERROR: sx1261_lora_rx_restart_light failed\n");
+    if (!quiet) printf("ERROR: sx1261_lora_rx_restart_light failed\n");
     return LGW_REG_ERROR;
+}
+
+int sx1261_lora_rx_restart_light(void) {
+    return sx1261_lora_rx_restart(false);
 }
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
@@ -1858,20 +1886,8 @@ int sx1261_lora_rx_configure(uint32_t freq_hz, uint8_t bw, uint8_t sf, uint8_t c
     printf("SX1261: LNA RX gain set to %s (reg 0x08AC = 0x%02X)\n", boosted ? "BOOSTED" : "POWER-SAVING",
            boosted ? SX1261_RX_GAIN_BOOSTED : SX1261_RX_GAIN_POWER_SAVING);
 
-    /* --- Step 10: Set DIO IRQ Parameters for LoRa RX --- */
-    {
-        uint16_t irq_mask = SX1261_IRQ_RX_DONE | SX1261_IRQ_CRC_ERR |
-                            SX1261_IRQ_HEADER_VALID | SX1261_IRQ_PREAMBLE_DETECTED;
-        buff[0] = (irq_mask >> 8) & 0xFF;  /* IrqMask MSB */
-        buff[1] = (irq_mask >> 0) & 0xFF;  /* IrqMask LSB */
-        buff[2] = (irq_mask >> 8) & 0xFF;  /* DIO1 mask MSB */
-        buff[3] = (irq_mask >> 0) & 0xFF;  /* DIO1 mask LSB */
-        buff[4] = 0x00;                     /* DIO2 mask MSB */
-        buff[5] = 0x00;                     /* DIO2 mask LSB */
-        buff[6] = 0x00;                     /* DIO3 mask MSB */
-        buff[7] = 0x00;                     /* DIO3 mask LSB */
-    }
-    err = sx1261_reg_w(SX1261_SET_DIO_IRQ_PARAMS, buff, 8);
+    /* --- Step 10: Set DIO IRQ Parameters for LoRa RX (oeHoe: with the header error) --- */
+    err = sx1261_write_rx_irq_mask();
     if (err != LGW_REG_SUCCESS) {
         printf("ERROR: %s: failed to set DIO IRQ params\n", __FUNCTION__);
         return LGW_REG_ERROR;
@@ -2063,20 +2079,14 @@ int sx1261_lora_rx_start(void) {
         /* LNA RX gain (boosted or power-saving, from initial configure; oeHoe) */
         sx1261_write_rx_gain();
 
-        /* Set IRQ mask */
-        {
-            uint16_t irq_mask = SX1261_IRQ_RX_DONE | SX1261_IRQ_CRC_ERR |
-                                SX1261_IRQ_HEADER_VALID | SX1261_IRQ_PREAMBLE_DETECTED;
-            buff[0] = (irq_mask >> 8) & 0xFF;
-            buff[1] = (irq_mask >> 0) & 0xFF;
-            buff[2] = (irq_mask >> 8) & 0xFF;
-            buff[3] = (irq_mask >> 0) & 0xFF;
-            buff[4] = 0x00;
-            buff[5] = 0x00;
-            buff[6] = 0x00;
-            buff[7] = 0x00;
+        /* Set IRQ mask (oeHoe: with the header error; without a mask the chip flags nothing, not even
+           RxDone, so stop here: the check in sx1261_lora_rx_fetch() then finds the chip out of RX and
+           starts it again) */
+        err = sx1261_write_rx_irq_mask();
+        if (err != LGW_REG_SUCCESS) {
+            printf("ERROR: %s: failed to set DIO IRQ params\n", __FUNCTION__);
+            return LGW_REG_ERROR;
         }
-        sx1261_reg_w(SX1261_SET_DIO_IRQ_PARAMS, buff, 8);
 
         /* Set RX buffer base address */
         buff[0] = 0x00;
@@ -2118,78 +2128,6 @@ int sx1261_lora_rx_start(void) {
  *
  * @return LGW_REG_SUCCESS on success, LGW_REG_ERROR on failure
  */
-
-/* ========================================================================== */
-/* TX BLANKING: Lightweight pause/resume (keeps XOSC running, config intact)  */
-/* ========================================================================== */
-
-/**
- * @brief Pause SX1261 LoRa RX for TX blanking (lightweight, <1ms).
- *
- * Uses STDBY_XOSC instead of STDBY_RC to keep the crystal oscillator running
- * and all LoRa configuration intact. Resume only needs CLR_IRQ + SetRx.
- */
-int sx1261_lora_rx_pause(void) {
-    int err;
-    uint8_t buff[2];
-
-    if (!sx1261_lora_rx_enabled) {
-        return LGW_REG_SUCCESS; /* nothing to pause */
-    }
-
-    /* Go to STDBY_XOSC - crystal keeps running, config preserved */
-    buff[0] = (uint8_t)SX1261_STDBY_XOSC;
-    err = sx1261_reg_w(SX1261_SET_STANDBY, buff, 1);
-    if (err != LGW_REG_SUCCESS) {
-        printf("ERROR: %s: failed to set STDBY_XOSC\n", __FUNCTION__);
-        return LGW_REG_ERROR;
-    }
-
-    DEBUG_MSG("SX1261: LoRa RX paused (STDBY_XOSC) for TX blanking\n");
-    return LGW_REG_SUCCESS;
-}
-
-/**
- * @brief Resume SX1261 LoRa RX after TX blanking (lightweight, <1ms).
- *
- * Since we used STDBY_XOSC (not STDBY_RC), the crystal is still running
- * and all LoRa parameters are intact. Just clear IRQs and re-enter RX.
- */
-int sx1261_lora_rx_resume(void) {
-    /* oeHoe: first the reset that an earlier CAD still needs */
-    if (sx1261_cad_reset_needed) {
-        sx1261_cad_finish();
-    }
-    int err;
-    uint8_t buff[4];
-
-    if (!sx1261_lora_rx_enabled) {
-        return LGW_REG_SUCCESS; /* nothing to resume */
-    }
-
-    /* Clear all pending IRQ flags (from TX leakage etc.) */
-    buff[0] = (SX1261_IRQ_ALL >> 8) & 0xFF;
-    buff[1] = (SX1261_IRQ_ALL >> 0) & 0xFF;
-    err = sx1261_reg_w(SX1261_CLR_IRQ_STATUS, buff, 2);
-    if (err != LGW_REG_SUCCESS) {
-        printf("ERROR: %s: failed to clear IRQ\n", __FUNCTION__);
-        return LGW_REG_ERROR;
-    }
-
-    /* Re-enter continuous RX mode (timeout = 0xFFFFFF) */
-    buff[0] = 0xFF;
-    buff[1] = 0xFF;
-    buff[2] = 0xFF;
-    err = sx1261_reg_w(SX1261_SET_RX, buff, 3);
-    if (err != LGW_REG_SUCCESS) {
-        printf("ERROR: %s: failed to resume RX\n", __FUNCTION__);
-        return LGW_REG_ERROR;
-    }
-
-    DEBUG_MSG("SX1261: LoRa RX resumed after TX blanking\n");
-    return LGW_REG_SUCCESS;
-}
-
 int sx1261_lora_rx_stop(void) {
     int err;
     uint8_t buff[4];
@@ -2292,24 +2230,65 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
     /* oeHoe: a header error (bit 5) comes without RxDone. The flags were only cleared together with a
        packet, so a header error stayed set until the next one. Clear the flags and start the RX again;
        the packet with the broken header is lost anyway. (Header errors came with most silences of the
-       side radio, but as a sign of them: its noise had gone up about 20 dB, see radio_1 in hal_config.) */
+       side radio, but as a sign of them: its noise had gone up about 20 dB, see radio_1 in hal_config.)
+       The line says what actually happened: during a TX or CAD the RX is left to that code, which
+       starts it again afterwards; a failed step is an ERROR line (first time, then every 100th). */
     if ((irq_status & SX1261_IRQ_HEADER_ERR) && !(irq_status & SX1261_IRQ_RX_DONE)) {
+        static uint32_t recovery_errors = 0;
+        bool cleared;
+        const char *rx;
+        bool failed;
         header_errors++;
         buff[0] = (SX1261_IRQ_ALL >> 8) & 0xFF;
         buff[1] = (SX1261_IRQ_ALL >> 0) & 0xFF;
-        sx1261_reg_w(SX1261_CLR_IRQ_STATUS, buff, 2);
-        if (sx1261_lora_rx_enabled && !sx1261_tx_inhibit_rx && !sx1261_cad_reset_needed) {
-            sx1261_lora_rx_restart_light();
+        cleared = (sx1261_reg_w(SX1261_CLR_IRQ_STATUS, buff, 2) == LGW_REG_SUCCESS);
+        failed = !cleared;
+        if (!sx1261_lora_rx_enabled) {
+            rx = "the LoRa RX is off";
+        } else if (sx1261_tx_inhibit_rx || sx1261_cad_reset_needed) {
+            rx = "RX starts again after the TX or CAD";
+        } else if (sx1261_lora_rx_restart(true) == LGW_REG_SUCCESS) {
+            rx = "RX started again";
+        } else {
+            rx = "starting the RX again failed";
+            failed = true;
         }
-        if ((header_errors == 1) || (header_errors % 100 == 0)) {
-            printf("WARNING: SX1261 LoRa RX: header error (%u %s since the start); flags cleared and RX started again\n",
-                   header_errors, (header_errors == 1) ? "time" : "times");
+        if (failed) {
+            recovery_errors++;
+            if ((recovery_errors == 1) || (recovery_errors % 100 == 0)) {
+                printf("ERROR: SX1261 LoRa RX: header error (%u %s since the start); %s and %s (recovery failed %u %s)\n",
+                       header_errors, (header_errors == 1) ? "time" : "times",
+                       cleared ? "flags cleared" : "clearing the flags failed", rx,
+                       recovery_errors, (recovery_errors == 1) ? "time" : "times");
+            }
+        } else if ((header_errors == 1) || (header_errors % 100 == 0)) {
+            printf("WARNING: SX1261 LoRa RX: header error (%u %s since the start); flags cleared and %s\n",
+                   header_errors, (header_errors == 1) ? "time" : "times", rx);
         }
         return 0;
     }
 
     /* Check if RxDone is asserted */
     if (!(irq_status & SX1261_IRQ_RX_DONE)) {
+        /* oeHoe: other flags without RxDone stayed set until the next packet, and the debug line
+           above came at every call. With the mask of the LoRa RX that can only be a CRC error, which
+           the datasheet gives together with RxDone. Clear exactly the flags that were read, so that an
+           RxDone that comes in the meantime stays; but not during a TX or CAD, which use the chip
+           themselves and start the RX again afterwards. A line the first time and then every 100th
+           (second opinion on 0.17.5). */
+        if (irq_status != 0 && sx1261_lora_rx_enabled && !sx1261_tx_inhibit_rx && !sx1261_cad_reset_needed) {
+            static uint32_t other_irqs = 0;
+            bool cleared;
+            other_irqs++;
+            buff[0] = (irq_status >> 8) & 0xFF;
+            buff[1] = (irq_status >> 0) & 0xFF;
+            cleared = (sx1261_reg_w(SX1261_CLR_IRQ_STATUS, buff, 2) == LGW_REG_SUCCESS);
+            if ((other_irqs == 1) || (other_irqs % 100 == 0)) {
+                printf("%s: SX1261 LoRa RX: IRQ 0x%04X without RxDone or a header error (%u %s since the start); %s\n",
+                       cleared ? "WARNING" : "ERROR", irq_status, other_irqs, (other_irqs == 1) ? "time" : "times",
+                       cleared ? "flags cleared" : "clearing the flags failed");
+            }
+        }
         /* oeHoe: the LoRa RX runs continuously, so outside a TX and a CAD the chip is in
            RX (mode 5). Twice in a row in standby (2, 3) or FS (4) means it stopped
            receiving: say so in the log (an ERROR line, which oeHoe logs as a warning)
@@ -2318,11 +2297,14 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
             if (sx1261_lora_rx_enabled && !sx1261_tx_inhibit_rx && !sx1261_cad_reset_needed
                     && chip_mode >= 2 && chip_mode <= 4) {
                 if (++not_rx_checks >= 2) {
+                    bool restarted;
                     not_rx_checks = 0;
                     rx_stalls++;
-                    printf("ERROR: SX1261 LoRa RX had stopped (chip mode %d, IRQ 0x%04X; %u %s since the start); restarted\n",
-                           chip_mode, irq_status, rx_stalls, rx_stalls == 1 ? "time" : "times");
-                    sx1261_lora_rx_restart_light();
+                    restarted = (sx1261_lora_rx_restart(true) == LGW_REG_SUCCESS);
+                    /* oeHoe: the line says whether the restart worked; if not, the next check tries again */
+                    printf("ERROR: SX1261 LoRa RX had stopped (chip mode %d, IRQ 0x%04X; %u %s since the start); %s\n",
+                           chip_mode, irq_status, rx_stalls, rx_stalls == 1 ? "time" : "times",
+                           restarted ? "restarted" : "restart failed");
                 }
             } else {
                 not_rx_checks = 0;
@@ -2512,7 +2494,7 @@ int sx1261_get_rssi_inst_x10(int16_t *rssi_x10) {
  * @param inhibit  true to inhibit, false to allow
  */
 int sx1261_lora_rx_restart_if_idle(bool force) {
-    /* oeHoe: the LoRa RX of the SX1261 reports only RxDone, header and CRC errors (IRQ mask 0x0062),
+    /* oeHoe: the LoRa RX of the SX1261 reports only RxDone, header and CRC errors (SX1261_LORA_RX_IRQ_MASK),
        so it cannot tell that a packet is coming in. Right after a packet it is almost surely free:
        restart then, or when the caller has waited long enough (force). A pending CAD reset or a TX
        window is left to the code that owns it. */

@@ -108,16 +108,6 @@ bool sx1261_cad_reset_pending(void);  /* oeHoe: a CAD ran and the reset is still
 /* LoRa RX (Channel E) - continuous LoRa reception on SX1261 */
 int sx1261_lora_rx_configure(uint32_t freq_hz, uint8_t bw, uint8_t sf, uint8_t cr, bool boosted);
 int sx1261_lora_rx_start(void);
-/**
- * @brief Lightweight pause for TX blanking (STDBY_XOSC, <1ms)
- */
-int sx1261_lora_rx_pause(void);
-
-/**
- * @brief Lightweight resume after TX blanking (CLR_IRQ + SetRx, <1ms)
- */
-int sx1261_lora_rx_resume(void);
-
 int sx1261_lora_rx_stop(void);
 int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt);
 bool sx1261_lora_rx_active(void);

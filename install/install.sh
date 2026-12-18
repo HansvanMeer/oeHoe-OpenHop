@@ -178,15 +178,19 @@ boot_set_for_models() {
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from oehoe.plugin.setup import MODEL_BOOT_SETTINGS, boot_set_for_model, replace_file
+from oehoe.plugin.setup import MODEL_BOOT_SETTINGS, boot_set_for_model, replace_file, set_in_section
 config, dry_run = Path(sys.argv[2]), sys.argv[3] == "1"
 text = config.read_text(encoding="utf-8")
 changed_any = False
 for section, key, value, comment in MODEL_BOOT_SETTINGS:
+    already = set_in_section(text, section, key, value)
     text, changed = boot_set_for_model(text, section, key, value, comment)
     if changed:
         changed_any = True
-        print(f"+ {config}: {key}={value} under [{section}] (only for those models)")
+        if already:
+            print(f"- {config}: oeHoe's old {key}={value} for every model (under [{section}] it was already set)")
+        else:
+            print(f"+ {config}: {key}={value} under [{section}] (only for those models)")
 if changed_any and not dry_run:
     replace_file(config, text)  # next to the file, then renamed over it: a full disk leaves it whole
 sys.exit(10 if changed_any else 0)
