@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Part of the support for the oeHoe stack.
+[Unit]
+Description=lora-rf: read the RF board and carry out the requests of oehoe
+After=local-fs.target systemd-tmpfiles-setup.service lora-pwr.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=lora-rf
+Group=lora-rf
+WorkingDirectory=/opt/lora-firmware
+ExecStart=/usr/bin/python3 -sE -m lora_rf.service run
+Restart=always
+RestartSec=2
+WatchdogSec=60
+RuntimeDirectory=lora-rf
+RuntimeDirectoryMode=0755
+DevicePolicy=closed
+DeviceAllow=char-i2c rw
+DeviceAllow=char-gpiochip rw
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

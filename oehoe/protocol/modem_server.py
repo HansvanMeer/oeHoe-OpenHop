@@ -12,7 +12,8 @@ firmware and what the client expects:
 - CAD_REQUEST runs a real CAD on the hardware, through the TX queue,
   with the thresholds of SET_CAD_PARAMS. OpenHop does the waiting when the
   channel is busy. Without CAD on the channel the answer is "clear"; a CAD
-  that did not finish gives ERR_CAD_FAILED, which OpenHop treats as clear;
+  that did not finish gives ERR_CAD_FAILED, which OpenHop treats as clear,
+  or nothing when OpenHop has stopped waiting for it (``CAD_ERROR_S``);
 - SET_CONFIG is answered right away. OpenHop chooses the air settings of its
   radio: the addon checks them against the hardware (otherwise
   ``ERR_INVALID_CONFIG``) and applies them a moment later, together with
@@ -35,6 +36,7 @@ import asyncio
 import collections
 import dataclasses
 import hmac
+import ipaddress
 import logging
 import struct
 import time
@@ -44,6 +46,7 @@ from ..backends.base import TX_BLOCKED, CadOutcome, CadParams, ChannelSpec, LoRa
 from ..core.config import RadioSpec
 from ..core.rx_pipeline import RxPipeline
 from ..core.tx_scheduler import TxOutcome, TxScheduler
+from ..core.waiting import wait_for
 from . import frames as fr
 
 log = logging.getLogger("oehoe.modem")
@@ -54,6 +57,40 @@ log = logging.getLogger("oehoe.modem")
 OUTBOX_LIMIT = 64
 # How long a closing connection may still write out what is queued before it is dropped.
 CLOSE_GRACE_S = 2.0
+# OpenHop waits at most 1.0 s for the answer to a CAD, then it goes on with the packet. An error has no request id: one
+# that comes later than that is the answer to the packet for OpenHop, which then counts it as failed although it goes on
+# the air. So the error of a CAD goes out within this time, or not at all.
+CAD_ERROR_S = 0.9
+# After settings that were refused OpenHop connects again every 30 s, for as long as they stay: the log says it once,
+# and again after this time.
+CONFIG_REPEAT_S = 3600.0
+# OpenHop waits 10.0 s for the answer to a packet, counted from just before it sends the request, and its answers carry
+# no number: one that comes later is taken for the answer to the packet after it, and an error then fails whatever
+# OpenHop asked last. So an answer that is not ready within this time is not sent: OpenHop has given the packet up.
+TX_ANSWER_S = 9.8
+# A connection without the token of the modem, or with another one, is refused; OpenHop then tries again every 30 s for as
+# long as that lasts. The log says so once, and again after this time or when the reason changes; the status counts them.
+UNAUTHORIZED_REPEAT_S = 3600.0
+# A modem that does not transmit refuses every packet of OpenHop. The log says so at the first one, and again after this
+# time or when the reason changes; the page counts them all.
+TX_REFUSED_REPEAT_S = 3600.0
+# A connection is OpenHop from its first valid frame on (with a token: from its AUTH with that token). OpenHop sends that
+# frame right after connecting; a connection that has sent none after this time is something else (a check of the
+# port, a scanner) and is closed. Until then it does not take the place of the connection OpenHop has.
+FIRST_FRAME_S = 5.0
+# How many connections may wait for their first frame at a time, so that a port that is open to a network cannot be made
+# to hold as many connections as someone opens in FIRST_FRAME_S. With one more, one is closed: the oldest of the address
+# that has the most of them waiting (an IPv6 address counts by its /64: one sender has all of those). With as many each,
+# not the address OpenHop last connected from, and then the one that waits longest. So an address that opens many closes
+# its own, and an OpenHop that comes back from its own address keeps its connection (it waits a moment too, until its
+# first frame is read). Not covered: a stream from the address of OpenHop itself, and a first OpenHop among a stream
+# from many addresses.
+MAX_SILENT = 8
+# For how long the status says that connections were refused for the token. OpenHop tries again within 30 s, so without
+# OpenHop connected a refusal older than this is over (OpenHop stopped trying). With OpenHop connected it is someone
+# else who tries: that stays shown longer.
+UNAUTHORIZED_SHOWN_S = 120.0
+UNAUTHORIZED_SHOWN_CONNECTED_S = 3600.0
 
 
 class ModemController(Protocol):
@@ -73,7 +110,11 @@ class ModemStats:
     tx_requests: int = 0
     tx_done: int = 0
     tx_failed: int = 0
-    tx_refused: int = 0  # refused because no channel of this modem may transmit (receive only)
+    tx_refused: int = 0  # refused because no channel of this modem transmits (receive only, or settings it cannot send)
+    tx_answers_late: int = 0  # answers to a packet that were not sent: OpenHop no longer waited for them (TX_ANSWER_S)
+    unauthorized: int = 0  # connections refused for the token of this modem, since the start
+    unauthorized_run: int = 0  # ... since OpenHop last connected (or since the start): what the page counts
+    unauthorized_why: str = ""  # "no token" or "wrong token": the last of those, until OpenHop connects with the token
     cad_requests: int = 0
     cad_clear: int = 0
     cad_busy: int = 0
@@ -104,6 +145,19 @@ def _describe_request(p) -> str:
             f"CR 4/{p.coding_rate}, {p.tx_power} dBm")
 
 
+def address_group(host: str) -> str:
+    """What the connections of an address count under: the address itself, and an IPv6 address by its /64."""
+    try:
+        address = ipaddress.ip_address(str(host).split("%", 1)[0])
+    except ValueError:
+        return str(host)
+    if address.version == 4:
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.IPv6Network((int(address) >> 64 << 64, 64)))
+
+
 class _Client:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, authed: bool,
                  on_drop: Optional[Callable[["_Client", int, bool], None]] = None) -> None:
@@ -111,6 +165,9 @@ class _Client:
         self.writer = writer
         self.authed = authed
         self.configured = False
+        self.again = False  # OpenHop tries again, after an attempt of which the settings were refused
+        self.served = False  # it is (or was) the connection of OpenHop: it sent a valid frame, with the token if there is one
+        self.commands = 0  # received so far
         self.outbox: collections.deque[bytes] = collections.deque()
         self._wake = asyncio.Event()
         self._on_drop = on_drop  # (client, frames dropped, because the outbox was full)
@@ -118,6 +175,9 @@ class _Client:
         self.closing = False  # nothing new is queued; what is queued still goes out
         self.closed = False
         self.peer = writer.get_extra_info("peername")
+        self.host = self.peer[0] if isinstance(self.peer, (tuple, list)) and self.peer else str(self.peer)  # its address
+        self.group = address_group(self.host)  # what its silent connections count under (MAX_SILENT)
+        self.since = time.monotonic()  # when it connected
         self.writer_task: Optional[asyncio.Task] = None
 
     def send(self, data: bytes) -> bool:
@@ -211,6 +271,17 @@ class ModemServer:
         self._handlers: set[asyncio.Task] = set()  # one per connection, also one that is closing
         self._clients: set[_Client] = set()
         self.cad_params: Optional[CadParams] = None  # from SET_CAD_PARAMS
+        # Why the settings of OpenHop were refused when it connected, until they fit, and when the log last said so.
+        self._refused: list[str] = []
+        self._refused_logged = 0.0
+        # Why the last packet of OpenHop was refused, and when the log last said so (TX_REFUSED_REPEAT_S).
+        self._tx_refusal_said = ""
+        self._tx_refusal_logged = 0.0
+        self._unauthorized_logged: dict[str, float] = {}  # per reason: when the log last said a connection was refused
+        self._unauthorized_at: Optional[float] = None  # when the last one was refused (monotonic)
+        self._openhop_group: Optional[str] = None  # the address OpenHop last connected from (address_group)
+        self._silent_closed_logged = 0.0  # when the log last said that a connection that said nothing was closed
+        self._silent_logged = 0.0  # ... and that it closed connections that said nothing, for their number (MAX_SILENT)
 
     # ------------------------------------------------------------------
 
@@ -224,6 +295,13 @@ class ModemServer:
     @property
     def connected(self) -> bool:
         return self._client is not None and not self._client.closing
+
+    @property
+    def unauthorized_age_s(self) -> Optional[float]:
+        """How long ago the last connection was refused for the token; None when none was since OpenHop connected."""
+        if self._unauthorized_at is None or not self.stats.unauthorized_why:
+            return None
+        return time.monotonic() - self._unauthorized_at
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._on_connect, self.host, self.radio.port)
@@ -263,7 +341,7 @@ class ModemServer:
                 await asyncio.wait(pending, timeout=CLOSE_GRACE_S)
         if self._server:
             try:
-                await asyncio.wait_for(self._server.wait_closed(), CLOSE_GRACE_S)
+                await wait_for(self._server.wait_closed(), CLOSE_GRACE_S)
             except asyncio.TimeoutError:
                 log.warning("Modem '%s': the listening socket did not close within %.0f s", self.radio.id, CLOSE_GRACE_S)
 
@@ -310,13 +388,11 @@ class ModemServer:
             self._handlers.add(handler)
         client = _Client(reader, writer, authed=not self.radio.token, on_drop=self._client_dropped)
         self._clients.add(client)
-        old = self._client
-        if old is not None and not old.closing:
-            log.info("Modem '%s': new connection from %s replaces %s", self.radio.id, client.peer, old.peer)
-            old.close()
-        self._client = client
-        self.stats.connections += 1
+        self._limit_silent()
+        client.again = bool(self._refused)
         client.writer_task = asyncio.create_task(client.pump())
+        # Not OpenHop yet: that it becomes at its first valid frame (_take_over). Without one by this time it is closed.
+        first_frame_by = time.monotonic() + FIRST_FRAME_S
         sock = writer.get_extra_info("socket")
         if sock is not None:
             try:
@@ -325,11 +401,17 @@ class ModemServer:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
                 pass
-        log.info("Modem '%s': OpenHop connected from %s", self.radio.id, client.peer)
         parser = fr.FrameParser()
         try:
             while not client.closing:
-                data = await reader.read(4096)
+                if client.served:
+                    data = await reader.read(4096)
+                else:  # the limit ends the wait for a first frame; what comes in at that very moment is not read any more
+                    try:
+                        data = await wait_for(reader.read(4096), max(0.0, first_frame_by - time.monotonic()))
+                    except TimeoutError:
+                        self._close_silent(client)
+                        break
                 if not data:
                     break
                 for frame in parser.feed(data):
@@ -343,6 +425,8 @@ class ModemServer:
             client.close()
             if self._client is client:
                 self._client = None
+                # What was refused while OpenHop was connected was something else: it is not why OpenHop is away now.
+                self.stats.unauthorized_why, self.stats.unauthorized_run = "", 0
             try:
                 task = client.writer_task
                 if task is not None:
@@ -357,7 +441,91 @@ class ModemServer:
                 self._clients.discard(client)
                 if handler is not None:
                     self._handlers.discard(handler)
-                log.info("Modem '%s': connection with %s closed", self.radio.id, client.peer)
+                quiet = not client.served or (client.again and not client.configured)  # it never was OpenHop, or again
+                log.log(logging.DEBUG if quiet else logging.INFO,
+                        "Modem '%s': connection with %s closed", self.radio.id, client.peer)
+
+    def _take_over(self, client: _Client) -> None:
+        """This connection speaks the protocol, and gave the token when there is one: from now on it is OpenHop, in the
+        place of the connection that was."""
+        if client is self._client or client.closing:
+            return
+        old = self._client
+        if old is not None and not old.closing:
+            log.info("Modem '%s': new connection from %s replaces %s", self.radio.id, client.peer, old.peer)
+            old.close()
+        self._client = client
+        client.served = True
+        self.stats.connections += 1
+        self.stats.unauthorized_why = ""  # OpenHop is there, with the token when there is one
+        self.stats.unauthorized_run = 0  # a refusal from now on is someone else ...
+        self._unauthorized_logged.clear()  # ... and the log says the first of those at once
+        self._openhop_group = client.group
+        log.log(logging.DEBUG if client.again else logging.INFO,
+                "Modem '%s': OpenHop connected from %s", self.radio.id, client.peer)
+
+    def _limit_silent(self) -> None:
+        """Keep at most MAX_SILENT connections that have sent no valid frame yet. Each one too many closes the oldest of
+        the address that has the most of them: who opens many closes his own, not the one of somebody else."""
+        silent = sorted((c for c in self._clients if not c.served and not c.closing), key=lambda c: c.since)
+        too_many = len(silent) - MAX_SILENT
+        if too_many <= 0:
+            return
+        now = time.monotonic()
+        if now - self._silent_logged >= UNAUTHORIZED_REPEAT_S or not self._silent_logged:
+            self._silent_logged = now
+            log.warning("Modem '%s': too many connections that say nothing (more than %d at a time, the last one from %s): "
+                        "closing the oldest. That is not OpenHop; look at what reaches port %d",
+                        self.radio.id, MAX_SILENT, silent[-1].peer, self.radio.port)
+        waiting: dict[str, list[_Client]] = {}
+        for client in silent:  # oldest first, per address
+            waiting.setdefault(client.group, []).append(client)
+        for _ in range(too_many):
+            # The address with the most of them; with as many each, not the one OpenHop last came from, and then the
+            # one whose oldest waits longest.
+            most = max(waiting.values(), key=lambda clients: (len(clients), clients[0].group != self._openhop_group,
+                                                              -clients[0].since))
+            most.pop(0).close()
+            if not most:
+                waiting = {group: clients for group, clients in waiting.items() if clients}
+
+    def _unauthorized(self, client: _Client, why: str) -> None:
+        """Refuse a connection that gave no token (``why`` "no token") or another one ("wrong token"), and close it."""
+        self.stats.unauthorized += 1
+        self.stats.unauthorized_run += 1
+        now = time.monotonic()
+        self._unauthorized_at = now
+        said = self._unauthorized_logged.get(why)  # per reason: taking turns does not fill the log
+        if said is None or now - said >= UNAUTHORIZED_REPEAT_S:
+            self._unauthorized_logged[why] = now
+            gave = "no token" if why == "no token" else "another token"
+            if self.connected:  # OpenHop is there with the token: this is something else, and the token does its work
+                log.warning("Modem '%s': a connection from %s gave %s and is refused, while OpenHop is connected: something "
+                            "else tries port %d (%d refused since the start). Keep the token of this modem, and make it "
+                            "long (16 characters or more)", self.radio.id, client.peer, gave, self.radio.port,
+                            self.stats.unauthorized)
+            else:
+                log.warning("Modem '%s': a connection from %s gave %s and is refused (%d since the start). This modem has "
+                            "a token: OpenHop only connects with the same one. Set the same token for this radio in "
+                            "OpenHop, or take the token off this modem in the settings of oeHoe", self.radio.id,
+                            client.peer, gave, self.stats.unauthorized)
+        self.stats.unauthorized_why = why
+        self._error(client, fr.ERR_UNAUTHORIZED)
+        client.close()
+
+    def _close_silent(self, client: _Client) -> None:
+        """FIRST_FRAME_S after it connected: a connection that is not OpenHop by now is closed."""
+        if client.served or client.closing:
+            return
+        # One line an hour says it; a port that is tried all the time would fill the log (up to 8 lines in 5 s).
+        now = time.monotonic()
+        first = not self._silent_closed_logged or now - self._silent_closed_logged >= UNAUTHORIZED_REPEAT_S
+        if first:
+            self._silent_closed_logged = now
+        log.log(logging.INFO if first else logging.DEBUG,
+                "Modem '%s': the connection from %s sent no valid frame within %.0f s and is closed: that is not OpenHop%s",
+                self.radio.id, client.peer, FIRST_FRAME_S, " (more of these are not in the log for an hour)" if first else "")
+        client.close()
 
     # ------------------------------------------------------------------
     # Commands
@@ -371,20 +539,21 @@ class ModemServer:
 
     def _dispatch(self, client: _Client, frame: fr.Frame) -> None:
         cmd, payload = frame.cmd, frame.payload
+        client.commands += 1
         if not client.authed and cmd != fr.CMD_AUTH:
             # Like the firmware: with a token, AUTH must be the first command.
-            self._error(client, fr.ERR_UNAUTHORIZED)
-            client.close()
+            self._unauthorized(client, "no token")
             return
 
+        if client.authed:  # without a token: OpenHop from its first frame on
+            self._take_over(client)
         if cmd == fr.CMD_AUTH:
             if not self.radio.token or hmac.compare_digest(payload, self.radio.token.encode()):
                 client.authed = True
+                self._take_over(client)
                 self._reply(client, fr.CMD_AUTH_OK)
             else:
-                log.warning("Modem '%s': wrong token from %s", self.radio.id, client.peer)
-                self._error(client, fr.ERR_UNAUTHORIZED)
-                client.close()
+                self._unauthorized(client, "wrong token")
         elif cmd == fr.CMD_PING:
             self._reply(client, fr.CMD_PONG)
         elif cmd == fr.CMD_SET_CONFIG:
@@ -457,11 +626,24 @@ class ModemServer:
         self.stats.config_rejected += 1
         self.stats.last_config_error = "; ".join(problems)
         self.stats.last_config_problems = list(problems)
-        log.warning(
-            "Modem '%s': OpenHop asks for settings this hardware cannot do (%s); the old settings stay.",
-            self.radio.id,
-            self.stats.last_config_error,
-        )
+        if client.configured:
+            log.warning(
+                "Modem '%s': OpenHop asks for settings this hardware cannot do (%s); the old settings stay.",
+                self.radio.id,
+                self.stats.last_config_error,
+            )
+        else:  # OpenHop closes the connection now: without settings that fit it does not use this modem at all
+            now = time.monotonic()
+            said = problems == self._refused and now - self._refused_logged < CONFIG_REPEAT_S
+            if not said:
+                self._refused, self._refused_logged = list(problems), now
+            log.log(
+                logging.DEBUG if said else logging.WARNING,
+                "Modem '%s': OpenHop asks for settings this hardware cannot do (%s). Until you change them in OpenHop "
+                "(Configuration, Radio Hardware) this radio does not receive or transmit. OpenHop tries again every 30 s.",
+                self.radio.id,
+                self.stats.last_config_error,
+            )
         self._error(client, fr.ERR_INVALID_CONFIG)
 
     def _handle_set_config(self, client: _Client, payload: bytes) -> None:
@@ -493,6 +675,9 @@ class ModemServer:
             self._reject_config(client, problems)
             return
         client.configured = True
+        if self._refused:
+            self._refused = []
+            log.info("Modem '%s': OpenHop is connected, and its settings fit now (%s)", self.radio.id, _describe_request(params))
         self.stats.config_accepted += 1
         self.stats.last_config_error = ""
         self.stats.last_config_request = ""
@@ -516,20 +701,39 @@ class ModemServer:
             return
         self._reply(client, fr.CMD_RX_BOOST_RESP, bytes([1 if wanted else 0]))
 
+    def tx_refusal(self) -> Optional[str]:
+        """Why no channel of this modem transmits now, or None when one does: "receive only" (the switch of the page, or
+        tx: false on its channel), or the settings that the hardware receives but cannot send, in the words of the
+        backend (``RadioBackend.tx_problem``)."""
+        problem = ""
+        for cid in self.radio.channels:
+            channel = self._channels.get(cid)
+            if channel is None or not channel.tx_enabled:
+                continue
+            why = self.backend.tx_problem(channel)
+            if not why:
+                return None
+            problem = problem or why
+        return problem or "receive only"
+
     def may_transmit(self) -> bool:
-        """Whether a channel of this modem may transmit (not with receive only, nor with tx: false)."""
-        return any(self._channels[cid].tx_enabled for cid in self.radio.channels if cid in self._channels)
+        """Whether a channel of this modem transmits (see ``tx_refusal``)."""
+        return self.tx_refusal() is None
 
     def _handle_tx(self, client: _Client, payload: bytes) -> None:
         if not 1 <= len(payload) <= fr.MAX_LORA_PAYLOAD:
             self._error(client, fr.ERR_PAYLOAD_TOO_BIG)
             return
         self.stats.tx_requests += 1
-        if not self.may_transmit():
+        why = self.tx_refusal()
+        if why is not None:
             # Nothing reaches the radio. ERR_UNSUPPORTED, not ERR_CHANNEL_BUSY: OpenHop would retry that.
             self.stats.tx_refused += 1
-            log.warning("Modem '%s': receive only, refused a transmission of %d bytes from OpenHop (%d refused)",
-                        self.radio.id, len(payload), self.stats.tx_refused)
+            now = time.monotonic()
+            if why != self._tx_refusal_said or now - self._tx_refusal_logged >= TX_REFUSED_REPEAT_S:
+                self._tx_refusal_said, self._tx_refusal_logged = why, now
+                log.warning("Modem '%s': %s%s refused a transmission of %d bytes from OpenHop (%d refused)", self.radio.id,
+                            why, "," if why == "receive only" else ";", len(payload), self.stats.tx_refused)
             self._error(client, fr.ERR_UNSUPPORTED)
             return
         order = list(self.radio.channels)
@@ -537,8 +741,8 @@ class ModemServer:
         if origin in order:
             order.remove(origin)
             order.insert(0, origin)
-        future = self.scheduler.submit(order, payload)
-        task = asyncio.create_task(self._answer_tx(client, future))
+        future = self.scheduler.submit(order, payload, answer_s=TX_ANSWER_S)  # it must end while OpenHop still waits
+        task = asyncio.create_task(self._answer_tx(client, future, time.monotonic()))
         self._tx_tasks.add(task)
         task.add_done_callback(self._tx_tasks.discard)
 
@@ -550,11 +754,12 @@ class ModemServer:
             self._reply(client, fr.CMD_CAD_RESP, b"\x00")
             return
         future = self.scheduler.submit_cad(self.radio.primary_channel, self.cad_params)
-        task = asyncio.create_task(self._answer_cad(client, future))
+        task = asyncio.create_task(self._answer_cad(client, future, client.commands, time.monotonic()))
         self._tx_tasks.add(task)
         task.add_done_callback(self._tx_tasks.discard)
 
-    async def _answer_cad(self, client: _Client, future: asyncio.Future) -> None:
+    async def _answer_cad(self, client: _Client, future: asyncio.Future, number: int, asked_at: float) -> None:
+        """Answer the CAD that was command ``number`` of this client, asked for at ``asked_at``."""
         outcome: CadOutcome = await future
         if not outcome.enabled:
             # No CAD on this channel or hardware: the answer is "clear".
@@ -569,15 +774,28 @@ class ModemServer:
         else:
             # Like the firmware: the CAD did not finish. OpenHop treats this as clear.
             self.stats.cad_failed += 1
-            self._error(client, fr.ERR_CAD_FAILED)
+            # Only while OpenHop waits for it. It sends one command at a time: after another one it waits no longer.
+            if client.commands == number and time.monotonic() - asked_at < CAD_ERROR_S:
+                self._error(client, fr.ERR_CAD_FAILED)
 
-    async def _answer_tx(self, client: _Client, future: asyncio.Future) -> None:
+    async def _answer_tx(self, client: _Client, future: asyncio.Future, asked_at: float) -> None:
+        """Answer the packet OpenHop asked for at ``asked_at``, as long as it waits for that answer."""
         outcome: TxOutcome = await future
         if outcome.ok:
             self.stats.tx_done += 1
+        else:
+            self.stats.tx_failed += 1
+        took = time.monotonic() - asked_at
+        if took >= TX_ANSWER_S:
+            self.stats.tx_answers_late += 1
+            log.warning("Modem '%s': the answer to a packet of OpenHop came too late, %.1f s after its request (the packet was %s). "
+                        "OpenHop waits 10 s and then counts the packet as failed; the answer is not sent, because OpenHop "
+                        "would take it for the answer to its next packet (%d times since the start)",
+                        self.radio.id, took, "sent" if outcome.ok else f"not sent: {outcome.status}", self.stats.tx_answers_late)
+            return
+        if outcome.ok:
             self._reply(client, fr.CMD_TX_DONE, fr.pack_airtime_us(outcome.airtime_ms))
             return
-        self.stats.tx_failed += 1
         if outcome.status == TX_BLOCKED:
             # LBT found the channel busy: OpenHop retries within its own
             # budget (ERR_CHANNEL_BUSY is feedback, not a failure).

@@ -120,6 +120,8 @@ License: Revised BSD License, see LICENSE.TXT file include in the project
 #define PULL_TIMEOUT_MS     200
 #define GPS_REF_MAX_AGE     30          /* maximum admitted delay in seconds of GPS loss before considering latest GPS sync unusable */
 #define FETCH_SLEEP_MS      10          /* nb of ms waited when a fetch return no packets (oeHoe: back to 10 ms, as in Semtech's forwarder; the SX1261 keeps a packet until the next one, at least 60 ms later on channel E) */
+#define FOLLOW_LOOK_MS      3           /* oeHoe: within that wait, how often the SX1261 looks at a packet that comes in (sx1261_conf.lora_rx.follow) */
+#define SPECTRUM_SETTLE_MS  5           /* oeHoe: or how long it receives on a step of the band before its level is read (sx1261_conf.spectrum) */
 #define BEACON_POLL_MS      50          /* time in ms between polling of beacon TX status */
 
 #define PROTOCOL_VERSION    2           /* v1.6 */
@@ -1215,10 +1217,39 @@ static int parse_SX130x_configuration(const char * conf_file) {
                     sx1261conf.lora_rx_boosted = true; /* default: boosted for max sensitivity */
                 }
 
-                MSG("INFO: LoRa RX Channel E: freq=%uHz, BW=0x%02X, SF%u, CR%u, boosted=%s\n",
+                /* oeHoe: the preamble the receiver looks for, in symbols (optional) */
+                sx1261conf.lora_rx_preamble = (uint16_t)json_num_or(lora_rx_obj, "preamble", 16);
+                /* oeHoe: against a gain that stays low after a strong signal (optional, default: false) */
+                sx1261conf.lora_rx_agc_step_fix = json_object_get_boolean(lora_rx_obj, "agc_step_fix") == 1;
+                sx1261conf.lora_rx_agc_lock_fix = json_object_get_boolean(lora_rx_obj, "agc_lock_fix") == 1;
+                /* oeHoe: the second receiver of a channel that radio B receives too (optional, default: false) */
+                sx1261conf.lora_rx_follow = json_object_get_boolean(lora_rx_obj, "follow") == 1;
+
+                MSG("INFO: LoRa RX Channel E: freq=%uHz, BW=0x%02X, SF%u, CR%u, boosted=%s, preamble %u, agc_step_fix=%s, agc_lock_fix=%s, follow=%s\n",
                     sx1261conf.lora_rx_freq, sx1261conf.lora_rx_bw,
                     sx1261conf.lora_rx_sf, sx1261conf.lora_rx_cr,
-                    sx1261conf.lora_rx_boosted ? "true" : "false");
+                    sx1261conf.lora_rx_boosted ? "true" : "false", sx1261conf.lora_rx_preamble,
+                    sx1261conf.lora_rx_agc_step_fix ? "true" : "false", sx1261conf.lora_rx_agc_lock_fix ? "true" : "false",
+                    sx1261conf.lora_rx_follow ? "true" : "false");
+            }
+        }
+
+        /* oeHoe: an SX1261 without a channel to receive can measure the level of a band (optional, default: not) */
+        {
+            JSON_Object *spectrum_obj = json_object_get_object(conf_sx1261_obj, "spectrum");
+            if (spectrum_obj != NULL && json_object_get_boolean(spectrum_obj, "enable") == 1) {
+                if (sx1261conf.lora_rx_enable) {
+                    MSG("WARNING: sx1261_conf.spectrum left out: the SX1261 receives a channel (sx1261_conf.lora_rx)\n");
+                } else {
+                    sx1261conf.enable = true;
+                    sx1261conf.spectrum_enable = true;
+                    sx1261conf.spectrum_freq_hz = (uint32_t)json_num_or(spectrum_obj, "freq_hz", 0);
+                    sx1261conf.spectrum_step_hz = (uint32_t)json_num_or(spectrum_obj, "step_hz", 62500);
+                    sx1261conf.spectrum_steps = (uint16_t)json_num_or(spectrum_obj, "steps", 0);
+                    sx1261conf.lora_rx_boosted = json_object_get_boolean(spectrum_obj, "boosted") != 0; /* default: true */
+                    MSG("INFO: the SX1261 measures the level of a band: %u steps of %u Hz from %u Hz\n", sx1261conf.spectrum_steps,
+                        sx1261conf.spectrum_step_hz, sx1261conf.spectrum_freq_hz);
+                }
             }
         }
 
@@ -1254,6 +1285,8 @@ static int parse_SX130x_configuration(const char * conf_file) {
             rbconf.preamble = (uint16_t)json_num_or(rb_obj, "preamble", 16);
             val = json_object_get_value(rb_obj, "boosted");
             rbconf.boosted = (json_value_get_type(val) == JSONBoolean) ? (bool)json_value_get_boolean(val) : true;
+            rbconf.agc_step_fix = json_object_get_boolean(rb_obj, "agc_step_fix") == 1;
+            rbconf.agc_lock_fix = json_object_get_boolean(rb_obj, "agc_lock_fix") == 1;
             rbconf.poll_interval_ms = (uint16_t)json_num_or(rb_obj, "poll_interval_ms", 50);
             rbconf.agc_ana_gain = (uint8_t)json_num_or(rb_obj, "agc_ana_gain", 13);
             rbconf.agc_dec_gain = (uint8_t)json_num_or(rb_obj, "agc_dec_gain", 4);
@@ -2835,6 +2868,36 @@ int main(int argc, char ** argv)
 /* -------------------------------------------------------------------------- */
 /* --- THREAD 1: RECEIVING PACKETS AND FORWARDING THEM ---------------------- */
 
+/* oeHoe: the wait between two fetches without a packet. In it the SX1261 takes one step of the level of a band, or, as the second
+   receiver of a channel, looks at the packet that comes in; when that packet ends, the next fetch comes at once. Every command to
+   the SX1261 takes 1 ms, so mx_concent is held for about 3 and 2 ms at a time. */
+static void fetch_wait(void) {
+    int left = FETCH_SLEEP_MS;
+    bool go_on;
+
+    if (sx1261_spectrum_active()) {
+        pthread_mutex_lock(&mx_concent);
+        go_on = sx1261_spectrum_begin();
+        pthread_mutex_unlock(&mx_concent);
+        if (go_on) {
+            wait_ms(SPECTRUM_SETTLE_MS);
+            pthread_mutex_lock(&mx_concent);
+            sx1261_spectrum_end();
+            pthread_mutex_unlock(&mx_concent);
+            return;
+        }
+    }
+    while (left > FOLLOW_LOOK_MS && sx1261_lora_rx_comes_in()) {
+        wait_ms(FOLLOW_LOOK_MS);
+        left -= FOLLOW_LOOK_MS;
+        pthread_mutex_lock(&mx_concent);
+        go_on = sx1261_lora_rx_look();
+        pthread_mutex_unlock(&mx_concent);
+        if (!go_on) return;
+    }
+    wait_ms(left);
+}
+
 void thread_up(void) {
     int i, j, k; /* loop variables */
     unsigned pkt_in_dgram; /* nb on Lora packet in the current datagram */
@@ -2925,7 +2988,7 @@ void thread_up(void) {
 
         /* wait a short time if no packets, nor status report */
         if ((nb_pkt == 0) && (send_report == false)) {
-            wait_ms(FETCH_SLEEP_MS);
+            fetch_wait(); /* oeHoe */
             continue;
         }
 

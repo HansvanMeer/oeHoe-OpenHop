@@ -98,6 +98,23 @@ uint32_t lgw_spi_get_speed(void) {
     return lgw_spi_speed_hz;
 }
 
+/* oeHoe: a read in pieces too short for DMA where the driver could still poll it (see loragw_spi.h). */
+int lgw_spi_read_transfers(struct spi_ioc_transfer *k, const uint8_t *tx, uint8_t *rx, uint32_t size) {
+    const uint32_t piece = ((size < LGW_SPI_DMA_MIN) || (size >= LGW_SPI_READ_DMA)) ? size : LGW_SPI_READ_PIECE;
+    uint32_t done, len;
+    int n = 0;
+
+    for (done = 0; done < size; done += len) {
+        len = (size - done < piece) ? (size - done) : piece;
+        k[n].tx_buf = (tx != NULL) ? (unsigned long)(tx + done) : 0;
+        k[n].rx_buf = (unsigned long)(rx + done);
+        k[n].len = len;
+        k[n].cs_change = 0;
+        n += 1;
+    }
+    return n;
+}
+
 /* -------------------------------------------------------------------------- */
 /* --- PUBLIC FUNCTIONS DEFINITION ------------------------------------------ */
 
@@ -375,10 +392,10 @@ int lgw_spi_rb(void *com_target, uint8_t spi_mux_target, uint16_t address, uint8
     int a;
     uint8_t command[4];
     uint8_t command_size;
-    struct spi_ioc_transfer k[2];
+    struct spi_ioc_transfer k[1 + LGW_SPI_READ_TRANSFERS]; /* oeHoe: was k[2] */
     int size_to_do, chunk_size, offset;
     int byte_transfered = 0;
-    int i;
+    int i, j, n;
 
     /* check input parameters */
     CHECK_NULL(com_target);
@@ -399,22 +416,21 @@ int lgw_spi_rb(void *com_target, uint8_t spi_mux_target, uint16_t address, uint8
     size_to_do = size;
 
     /* I/O transaction */
-    memset(&k, 0, sizeof(k)); /* clear k */
-    k[0].tx_buf = (unsigned long) &command[0];
-    k[0].len = command_size;
-    k[0].cs_change = 0;
-    k[1].cs_change = 0;
     for (i=0; size_to_do > 0; ++i) {
         chunk_size = (size_to_do < LGW_BURST_CHUNK) ? size_to_do : LGW_BURST_CHUNK;
         offset = i * LGW_BURST_CHUNK;
-        k[1].rx_buf = (unsigned long)(data + offset);
-        k[1].len = chunk_size;
+        memset(&k, 0, sizeof(k)); /* clear k */
+        k[0].tx_buf = (unsigned long) &command[0];
+        k[0].len = command_size;
+        k[0].cs_change = 0;
+        n = 1 + lgw_spi_read_transfers(&k[1], NULL, data + offset, chunk_size); /* oeHoe: was one transfer */
         /* Apply speed override for CAPTURE_RAM bulk reads */
         if (lgw_spi_speed_override > 0) {
-            k[0].speed_hz = lgw_spi_speed_override;
-            k[1].speed_hz = lgw_spi_speed_override;
+            for (j = 0; j < n; j++) {
+                k[j].speed_hz = lgw_spi_speed_override;
+            }
         }
-        a = ioctl(spi_device, SPI_IOC_MESSAGE(2), &k);
+        a = ioctl(spi_device, SPI_IOC_MESSAGE(n), &k);
         if (a < 0) {  /* oeHoe: say why, for example a message too long for spidev.bufsiz */
             printf("ERROR: SPI burst read of %d bytes refused: %s\n", chunk_size, strerror(errno));
             return LGW_SPI_ERROR;

@@ -30,6 +30,9 @@ License: Revised BSD License, see LICENSE.TXT file include in the project
  * Commercial use is NOT permitted without a separate written agreement.
  * See COMMERCIAL.md for commercial licensing inquiries.
  * ----------------------------------------------------------------------
+ *
+ * oeHoe: a read of 96 bytes or more goes in pieces of one SPI message (lgw_spi_read_transfers, loragw_spi.h). As
+ * one transfer a packet of 93 to 106 bytes came back with old bytes in it when polling_limit_us was 250.
  */
 
 /* -------------------------------------------------------------------------- */
@@ -121,8 +124,8 @@ int sx1261_spi_r(void *com_target, sx1261_op_code_t op_code, uint8_t *data, uint
     uint8_t out_buf[cmd_size + size];
     uint16_t command_size;
     uint8_t in_buf[ARRAY_SIZE(out_buf)];
-    struct spi_ioc_transfer k;
-    int a, i;
+    struct spi_ioc_transfer k[LGW_SPI_READ_TRANSFERS]; /* oeHoe: was one transfer */
+    int a, i, n;
 
     /* wait BUSY */
     wait_ms(WAIT_BUSY_SX1250_MS);
@@ -142,14 +145,11 @@ int sx1261_spi_r(void *com_target, sx1261_op_code_t op_code, uint8_t *data, uint
 
     /* I/O transaction */
     memset(&k, 0, sizeof(k)); /* clear k */
-    k.tx_buf = (unsigned long) out_buf;
-    k.rx_buf = (unsigned long) in_buf;
-    k.len = command_size;
-    k.cs_change = 0;
-    a = ioctl(com_device, SPI_IOC_MESSAGE(1), &k);
+    n = lgw_spi_read_transfers(k, out_buf, in_buf, command_size);
+    a = ioctl(com_device, SPI_IOC_MESSAGE(n), &k);
 
     /* determine return code */
-    if (a != (int)k.len) {
+    if (a != (int)command_size) {
         DEBUG_MSG("ERROR: SPI READ FAILURE\n");
         return LGW_SPI_ERROR;
     } else {

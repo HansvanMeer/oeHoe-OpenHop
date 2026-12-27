@@ -24,18 +24,20 @@ default_region: US915
 spi:
   sx1302: /dev/spidev0.0      # SX130x_conf.com_path
   sx1261: /dev/spidev0.1      # sx1261_conf.spi_path
-  speed_hz: 4000000           # fixed in the HAL overlay (loragw_spi.h SPI_SPEED); informative
+  speed_hz: 4000000           # the default of the HAL; another value is passed on (SX130x_conf.spi_speed_hz)
 
-# sysfs GPIO. Number = sysfs_base + BCM pin (Pi 4 with kernel 6.x: base 512).
-# active_low: the asserted level (reset held) is 0.
+# sysfs GPIO. Number = base + BCM pin; "auto": the base of this Pi's own GPIO
+# controller (512 with kernel 6.6 or newer, 0 with an older one). The gpio numbers
+# below are those with base 512. active_low: the asserted level (reset held) is 0.
 gpio:
   sysfs_root: /sys/class/gpio
-  sysfs_base: 512
+  sysfs_base: auto
   sx1302_reset: {bcm: 17, active_low: false}   # gpio529, pulsed 1 then 0
   # GPIO18 is the BUSY output of the SX1261, not a power enable: with the SX1261 held in
   # reset it is high, also against the Pi's pull-down, and low again once it is released,
-  # also against the pull-up (checked on the SenseCAP M1 on 05-12-2026). The module's power
-  # is always on, so the scripts never drive this pin; a power cycle holds the resets instead.
+  # also against the pull-up (checked on the 868 MHz version on 05-12-2026, assumed the same
+  # here). The module's power is always on, so the scripts never drive this pin; a power cycle
+  # holds the resets instead.
   power_enable: null
   sx1261_busy: {bcm: 18}                       # gpio530, input
   sx1261_reset: {bcm: 5, active_low: true}     # gpio517, pulsed 0 then 1 (also by the HAL after every CAD)
@@ -102,7 +104,8 @@ sx1261:
   rx_boost_default: true            # boosted LNA for channel E when ChannelSpec.rx_boost is None
                                     # (register 0x08AC: 0x96 boosted, 0x94 power saving)
   tcxo: false                       # clock: crystal. In TCXO mode (DIO3, as the earlier HAL code set it at start)
-                                    # the first CAD after every start timed out (measured on this board)
+                                    # the first CAD after every start timed out (measured on the 868 MHz
+                                    # version, assumed the same here)
 
 # Correction per receiver (dB), added to every RSSI and noise floor before OpenHop sees them, so that
 # all receivers are on the scale of the SX1302 (which the HAL calibrates with radio_N.rssi_offset);
@@ -119,8 +122,8 @@ rssi_offsets_db:
 #   concentrator_temperature  the sensor next to the SX1302, read by lora_pkt_fwd
 #   tmp1075, ds3231           temperature over I2C (bus, address)
 #   ina3221                   one rail: bus, address, channel (1-3), shunt_ohms
-# The I2C bus of the SenseCAP M1 has only the STTS751 (0x39) and, at 0x60,
-# probably the crypto chip from the Helium days; no other sensors.
+# On the 868 MHz version the I2C bus has only the STTS751 (0x39) and, at 0x60,
+# probably the crypto chip from the Helium days; no other sensors. Assumed the same here.
 sensors:
   - id: concentrator
     type: concentrator_temperature

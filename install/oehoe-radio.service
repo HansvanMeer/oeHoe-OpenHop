@@ -14,7 +14,19 @@ User=oehoe
 Group=oehoe
 # SPI bus tuning must run as root (the plus sign).
 ExecStartPre=+/opt/oehoe/bin/oehoe-tune.sh
-ExecStart=/opt/oehoe/venv/bin/oehoe-radio run --config /etc/oehoe/config.yaml
+# A configuration that is not valid needs you, and starting again every 5 s does not help: then the service stops as
+# failed (78), with the reason in "systemctl status oehoe-radio". Anything else that goes wrong (a radio that does not
+# answer, a network address that is not there yet) can pass, so then it starts again. "run" has one code for all of
+# that, so "check" looks first: 2 is a file it cannot use, 1 a channel that the board cannot do. That one is only
+# final without the settings that OpenHop chose before (state.json): oeHoe starts with those.
+ExecStart=/bin/sh -c '\
+    /opt/oehoe/venv/bin/oehoe-radio check --config /etc/oehoe/config.yaml >/dev/null; \
+    case $$? in \
+        1) [ -s /var/lib/oehoe/state.json ] || exit 78 ;; \
+        2) exit 78 ;; \
+    esac; \
+    exec /opt/oehoe/venv/bin/oehoe-radio run --config /etc/oehoe/config.yaml'
+RestartPreventExitStatus=78
 Restart=always
 RestartSec=5
 WatchdogSec=60

@@ -9,6 +9,10 @@ key names OpenHop formats and puts into MeshCore telemetry:
 - temperature: ``die_temperature_c`` (OpenHop also shows it as ``temperature_c``);
 - a power rail: ``bus_voltage_v``, ``current_ma`` and ``power_mw``.
 
+A sensor of type ``extension`` gets its reading from the extension of the board profile
+(``oehoe.core.extension``); its reading can also hold ``measurements``, numbers and booleans that
+OpenHop shows on its sensor page.
+
 Register maps from the data sheets:
 INA3221 (TI SBOS576C, §8), TMP1075 (TI SBOS854F, §7.3) and DS3231 (Analog
 Devices rev 10, "Temperature Registers (11h-12h)"). All send the most
@@ -29,7 +33,7 @@ class SensorError(Exception):
 
 
 I2C_TYPES = ("tmp1075", "ina3221", "ds3231")
-SENSOR_TYPES = ("concentrator_temperature",) + I2C_TYPES
+SENSOR_TYPES = ("concentrator_temperature", "extension") + I2C_TYPES
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 
@@ -44,6 +48,7 @@ class SensorSpec:
     address: Optional[int] = None
     channel: Optional[int] = None  # INA3221: 1, 2 or 3
     shunt_ohms: Optional[float] = None  # INA3221
+    former_labels: tuple[str, ...] = ()  # earlier labels: OpenHop's name follows a new label (openhop_config)
 
 
 def parse_sensor_specs(raw: Any, where: str = "board profile") -> tuple[SensorSpec, ...]:
@@ -71,6 +76,10 @@ def parse_sensor_specs(raw: Any, where: str = "board profile") -> tuple[SensorSp
             problems.append(f"{name}: type must be one of {', '.join(SENSOR_TYPES)}, not {stype!r}")
             continue
         label = str(item.get("label") or sid)
+        former = item.get("former_labels") or []
+        if not isinstance(former, list) or not all(isinstance(f, str) and f.strip() for f in former):
+            problems.append(f"{name}: former_labels must be a list of labels")
+            former = []
         bus, address, channel, shunt = 1, None, None, None
         if stype in I2C_TYPES:
             try:
@@ -92,7 +101,8 @@ def parse_sensor_specs(raw: Any, where: str = "board profile") -> tuple[SensorSp
                 problems.append(f"{name}: channel must be 1, 2 or 3")
             if not shunt > 0:
                 problems.append(f"{name}: shunt_ohms must be above 0")
-        specs.append(SensorSpec(sid, stype, label, bus, address, channel, shunt))
+        specs.append(SensorSpec(sid, stype, label, bus, address, channel, shunt,
+                                tuple(f.strip() for f in former if f.strip() != label)))
     if problems:
         raise ValueError(f"{where}: " + "; ".join(problems))
     return tuple(specs)
@@ -185,9 +195,15 @@ def build_reader(
     *,
     temperature: Callable[[], Optional[float]],
     bus_for: Callable[[int], I2CBus],
+    extension: Any = None,
 ) -> Reader:
     if spec.type == "concentrator_temperature":
         return ConcentratorTemperature(temperature)
+    if spec.type == "extension":
+        reader = extension.sensor_reader(spec) if extension is not None else None
+        if reader is None:
+            raise ValueError(f"sensor '{spec.id}' is of type extension, but the board extension does not know it")
+        return reader
     assert spec.address is not None
     bus = bus_for(spec.bus)
     if spec.type == "tmp1075":

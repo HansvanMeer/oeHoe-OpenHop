@@ -43,6 +43,9 @@ struct lgw_conf_radio_b_lora_s {
     uint8_t  coderate;          /* CR_LORA_4_5 .. CR_LORA_4_8 (1..4, as the SX126x) */
     uint16_t preamble;          /* symbols (6..65535) */
     bool     boosted;           /* RX gain boosted (register 0x08AC = 0x96) */
+    /* Two ways to keep its gain control from staying at a low gain after a strong signal (see set_agc_fix()). */
+    bool     agc_step_fix;      /* register 0x08A3 AND 0x01 */
+    bool     agc_lock_fix;      /* bit 0 of register 0x08B5 */
     uint16_t poll_interval_ms;  /* how often the host looks at radio B */
     uint8_t  agc_ana_gain;      /* fixed gain of the AGC firmware while channel G is on */
     uint8_t  agc_dec_gain;

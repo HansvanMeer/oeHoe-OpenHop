@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oehoe"
-version = "0.17.5"
-description = "oeHoe-OpenHop: multi-channel LoRa hardware (SX1302/SX1303, SX1262) as radios for OpenHop"
+version = "0.18.0"
+description = "oeHoe: multi-channel LoRa hardware as radios for OpenHop"
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0"
 license-files = ["LICENSE", "LICENSES/*"]
@@ -25,6 +25,7 @@ include = ["oehoe*"]
 "oehoe.boards" = ["*.yaml"]
 "oehoe" = ["bin/lora_pkt_fwd"]  # only in the plugin package, built for linux_aarch64
 "oehoe.plugin" = ["oehoe-tune.sh"]
+"oehoe.stack" = ["release/**/*"]  # the services and the firmware of the oeHoe stack, exactly as its manifest says
 
 # OpenHop plugin: the manifest and the plugin page, where OpenHop's
 # plugin manager looks for them (share/openhop/plugins/<id>/).

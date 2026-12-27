@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Part of the support for the oeHoe stack.
+u lora-rf - "Service lora-rf for the RF board" - -
+m lora-rf i2c
+m lora-rf gpio

@@ -1,0 +1,32 @@
+Support for the oeHoe stack: the services in host/ and systemd/, and the firmware in firmware/
+
+Copyright 2026 Hans van Meer
+Licensed under the PolyForm Noncommercial License 1.0.0
+https://polyformproject.org/licenses/noncommercial/1.0.0
+
+The services use the standard library of Python and nothing else.
+
+The firmware file (.bin) also contains compiled code of others, unchanged:
+
+- CMSIS-Core 5.9.0, copyright Arm Limited, Apache License 2.0
+  https://github.com/ARM-software/CMSIS_5
+  license: ARM-CMSIS-Core-Apache-2.0.txt
+- cmsis-device-g0 1.4.5, copyright STMicroelectronics, Apache License 2.0
+  https://github.com/STMicroelectronics/cmsis-device-g0
+  license: ST-CMSIS-Device-Apache-2.0.txt
+- stm32g0xx-hal-driver 1.4.7 (only the LL drivers), copyright STMicroelectronics, BSD 3-Clause License
+  https://github.com/STMicroelectronics/stm32g0xx-hal-driver
+  license: ST-LL-BSD-3-Clause.txt
+- newlib (C library), from Arm GNU Toolchain 15.2.Rel1, several licenses of the BSD kind
+  https://sourceware.org/newlib/
+  licenses: newlib.txt; the part that starts the program (misc/init.c) has its own:
+    Copyright (C) 2004 CodeSourcery, LLC
+    Permission to use, copy, modify, and distribute this file for any purpose is hereby granted without fee, provided
+    that the above copyright notice and this notice appears in all copies.
+    This file is distributed WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+    A PARTICULAR PURPOSE.
+- libgcc, from Arm GNU Toolchain 15.2.Rel1, GNU General Public License version 3 with the GCC Runtime Library
+  Exception 3.1; the exception allows this use without further conditions
+  https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html
+
+The licenses of those parts count for those parts only.

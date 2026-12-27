@@ -4,7 +4,10 @@
 # SPI bus tuning for the concentrator. Runs as root at every start of oehoe-radio
 # (ExecStartPre=+...), because these settings do not survive a reboot:
 #   1. CPU governor set to performance (all cores);
-#   2. SPI polling_limit_us set to 250 (no interrupt mode jitter);
+#   2. SPI polling_limit_us back to the default of the kernel (30) where it is still the 250 that oeHoe
+#      set up to 0.17.5. With 250, a Pi 4 with more than 1 GB of memory gives the bytes of an earlier read
+#      back for reads of 96 to 109 bytes at 4 MHz (and for longer ones at a higher speed), on every SPI
+#      device;
 #   3. real-time priority (SCHED_FIFO 91) for the spi0 kernel thread.
 # core_freq_min=500 lives in the boot configuration (spidev.bufsiz is no longer needed: every SPI message of the HAL fits 4096 bytes).
 LOG_TAG="oehoe-tune"
@@ -28,18 +31,15 @@ set_cpu_governor() {
     fi
 }
 
-set_spi_polling_limit() {
-    local target=250 param_file="/sys/module/spi_bcm2835/parameters/polling_limit_us" current
-    if [ ! -f "$param_file" ]; then
-        log_warn "polling_limit_us not found (spi_bcm2835 not loaded?)"
-        return
-    fi
+undo_spi_polling_limit() {
+    local ours=250 default=30 current param_file="/sys/module/spi_bcm2835/parameters/polling_limit_us"
+    [ -f "$param_file" ] || return 0  # another SPI driver, as on a Pi 5
     current=$(cat "$param_file" 2>/dev/null)
-    if [ "$current" != "$target" ]; then
-        echo "$target" > "$param_file" 2>/dev/null
-        log_info "SPI polling_limit_us: ${current} -> ${target}"
+    [ "$current" = "$ours" ] || return 0
+    if echo "$default" > "$param_file" 2>/dev/null; then
+        log_info "SPI polling_limit_us: ${current} -> ${default}, the default of the kernel"
     else
-        log_info "SPI polling_limit_us: already ${target}"
+        log_warn "SPI polling_limit_us could not be set back from ${current} to ${default}"
     fi
 }
 
@@ -66,6 +66,6 @@ set_spi_rt_priority() {
 }
 
 set_cpu_governor
-set_spi_polling_limit
+undo_spi_polling_limit
 set_spi_rt_priority
 exit 0

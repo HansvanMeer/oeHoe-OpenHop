@@ -7,7 +7,9 @@ see a few things in a packet:
 
 - the payload type, to give ACKs priority in the TX queue;
 - a hash that stays the same from hop to hop, to recognise its own
-  transmission and packets that were received more than once.
+  transmission and packets that were received more than once;
+- which node transmitted a frame, for what its header says of that node
+  (``oehoe/core/nodes.py``).
 
 Packet layout (see ``openhop_core/protocol/packet.py``)::
 
@@ -19,6 +21,7 @@ Packet layout (see ``openhop_core/protocol/packet.py``)::
 from __future__ import annotations
 
 import hashlib
+from typing import Optional
 
 ROUTE_TRANSPORT_FLOOD = 0x00
 ROUTE_FLOOD = 0x01
@@ -26,7 +29,10 @@ ROUTE_DIRECT = 0x02
 ROUTE_TRANSPORT_DIRECT = 0x03
 
 PAYLOAD_TYPE_ACK = 0x03
+PAYLOAD_TYPE_ADVERT = 0x04
 PAYLOAD_TYPE_TRACE = 0x09
+
+HASH_SIZE_MAX = 3  # bytes of a node hash in a path; the fourth value of its two bits is reserved
 
 # Payload types that jump the TX queue.
 PRIORITY_PAYLOAD_TYPES = frozenset({PAYLOAD_TYPE_ACK})
@@ -80,3 +86,29 @@ def stable_hash(packet: bytes, length: int = 16) -> str:
     if not packet:
         return ""
     return hashlib.sha256(packet[0:1] + extract_payload(packet)).hexdigest()[:length]
+
+
+def last_sender(packet: bytes) -> Optional[str]:
+    """The node that transmitted this frame, as the hash (hex, 1 to 3 bytes) of its public key; None when the frame does
+    not say it.
+
+    The rule of OpenHop (``get_upstream_peer_identity`` in ``repeater/neighbour_links.py``): each repeater adds its hash
+    at the end of the path of a flood packet, so the last one there is the node that was heard. A direct packet holds the
+    path still to go, and a trace the SNR per hop. An advert that no node repeated yet comes from its own node, whose
+    public key it begins with.
+    """
+    if len(packet) < 2 or is_trace(packet):
+        return None
+    route = packet[0] & 0x03
+    at = 5 if route in (ROUTE_TRANSPORT_FLOOD, ROUTE_TRANSPORT_DIRECT) else 1
+    if at >= len(packet):
+        return None
+    hops, size = packet[at] & 0x3F, (packet[at] >> 6) + 1
+    end = at + 1 + hops * size
+    if size > HASH_SIZE_MAX or end > len(packet):
+        return None
+    if hops:
+        return packet[end - size:end].hex() if route in (ROUTE_TRANSPORT_FLOOD, ROUTE_FLOOD) else None
+    if payload_type(packet) == PAYLOAD_TYPE_ADVERT and len(packet) >= end + 32:
+        return packet[end:end + HASH_SIZE_MAX].hex()
+    return None

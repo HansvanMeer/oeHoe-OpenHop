@@ -21,13 +21,14 @@ default_region: EU868
 spi:
   sx1302: /dev/spidev0.0      # SX130x_conf.com_path
   sx1261: /dev/spidev0.1      # sx1261_conf.spi_path
-  speed_hz: 4000000           # fixed in the HAL overlay (loragw_spi.h SPI_SPEED); informative
+  speed_hz: 4000000           # the default of the HAL; another value is passed on (SX130x_conf.spi_speed_hz)
 
-# sysfs GPIO. Number = sysfs_base + BCM pin (Pi 4 with kernel 6.x: base 512).
-# active_low: the asserted level (reset held) is 0.
+# sysfs GPIO. Number = base + BCM pin; "auto": the base of this Pi's own GPIO
+# controller (512 with kernel 6.6 or newer, 0 with an older one). The gpio numbers
+# below are those with base 512. active_low: the asserted level (reset held) is 0.
 gpio:
   sysfs_root: /sys/class/gpio
-  sysfs_base: 512
+  sysfs_base: auto
   sx1302_reset: {bcm: 17, active_low: false}   # gpio529, pulsed 1 then 0
   # GPIO18 is the BUSY output of the SX1261, not a power enable: with the SX1261 held in
   # reset it is high, also against the Pi's pull-down, and low again once it is released,

@@ -9,36 +9,47 @@
 # start values. oeHoe checks OpenHop's choice against the hardware and keeps
 # it in /var/lib/oehoe/state.json.
 #
-# Check this file with: oehoe-radio check --config /etc/oehoe/config.yaml
+# Check this file with: sudo /opt/oehoe/venv/bin/oehoe-radio check
+# (the other commands of oehoe-radio need sudo and this path as well).
 
 board: sensecap_m1          # board profile in oehoe/boards/ (sensecap_m1_915 for the 915 MHz version)
+# On a 915 MHz or AS923 board, change region and frequency (at modems) too: they are for 868 MHz here.
 region: EU868               # a region within the frequency range of the board (default: the board's
-                            # default_region); "oehoe-radio check" lists them. CUSTOM: your own limits.
+                            # default_region). On an 868 MHz board: EU868, RU864, UA868, IN865, NZ865, KZ863,
+                            # NP865 or PH868. CUSTOM: your own limits in Hz, set as region_tx_freq_min and
+                            # region_tx_freq_max in the backend options below.
 # No legal TX power limit: oeHoe sends at the power OpenHop asks for, as far as
 # the TX gain table of the board goes (12-27 dBm on the SenseCAP M1). Keeping within
 # the rules of your country, with your antenna and cable, is up to you.
 
 backend:
   type: sx1302
-  options: {}               # backend options: DEFAULT_OPTIONS in oehoe/backends/sx1302/backend.py
+  options: {}               # backend options: DEFAULT_OPTIONS in oehoe/backends/sx1302/backend.py. One of them is
+                            # channel_e, what the SX1261 does while no modem uses it: mirror (the default: it also
+                            # receives the channel of radio_b), spectrum (it measures the band) or standby
 
 # Modems. receiver selects the hardware (how many the SenseCAP M1 has):
 #   sx1261    the SX1261 side radio (62.5 to 500 kHz, one SF), 1
-#   multisf   an SX1302 multi-SF chain (125 kHz, all spreading factors at once), 4
+#   multisf   an SX1302 multi-SF chain (125 kHz; the chip hears all spreading factors
+#             at once, OpenHop gets only the packets with the SF of the modem), 4
 #   lora_std  the SX1302 LoRa standard chain (125, 250 or 500 kHz, one SF), 1
+#   radio_b   radio B of the SX1302 as a receiver of its own (62.5 to 500 kHz, one SF from
+#             SF7 to SF12; experimental; not on the 915 MHz and AS923 boards), 1
 # At most two modems can be on at the same time: OpenHop repeats between
 # at most two radios. Other modems can stay here with enabled: false.
 # All modems transmit through the SX1302 (one antenna, one transmitter); oeHoe
 # queues the transmissions. Repeating between modems is done by OpenHop.
-# cad: answer OpenHop's CAD requests with a real CAD on the SX1261.
+# cad: answer OpenHop's CAD requests (is the channel free before sending?) with a real CAD
+#   on the SX1261: a short listen for a LoRa signal.
 # energy_threshold: do not transmit when the RSSI on the channel is above this
 #   level (dBm); leave it out for off.
-# rssi_offset_db: correction for differences between receivers (measure it).
+# rssi_offset_db: correction for differences between receivers (measure it); leave it out
+#   for the value of the board.
 modems:
   - id: narrow
     port: 5055              # TCP port on 127.0.0.1 for OpenHop
     receiver: sx1261
-    channel: E              # letter on the board: A-D multisf, E sx1261, F lora_std; optional
+    channel: E              # letter on the board: A-D multisf, E sx1261, F lora_std, G radio_b; optional
     frequency: 869618000    # start values: MeshCore EU/UK narrow
     bandwidth: 62500
     spreading_factor: 8
@@ -46,6 +57,9 @@ modems:
     preamble_length: 16
     tx_power: 14
     cad: true
+    # energy_threshold: -90 # an example; off by default
+    # rssi_offset_db: -4    # the value of the board for the sx1261
+    # token: ""             # a password; only when OpenHop runs on another computer (see listen)
     # enabled: false        # switched off: kept here, not run, its radio taken out of OpenHop
 
 tx:
@@ -61,6 +75,8 @@ api:
   enabled: true
   listen: 127.0.0.1
   port: 5065                # /api/stats and /api/sensors/<id> for OpenHop's sensor page
+  # password: ""            # ask for this password (HTTP Basic Auth); oeHoe gives it to OpenHop's sensors itself
+  # username: ""            # the user name that must come with it; without one, any name is good
 
 # Sensors of the board (listed in the board profile): oeHoe reads them and
 # OpenHop shows them on its sensor page, one sensor each, next to one for oeHoe.
@@ -74,3 +90,11 @@ sensors:
 # is OpenHop's own: set it in OpenHop's web UI.
 openhop:
   fabric: {}
+
+# Other settings, each with its default. Remove the # in front to change one.
+# receive_only: false       # true: oeHoe refuses every transmission
+# gps: true                 # on a board with a GPS, OpenHop reads it for its location and its clock
+# frame_log: {enabled: false, max_mb: 500}  # one CSV line per received frame, in /var/lib/oehoe/frames.csv
+# rx_silence_warn_s: 1800   # a warning in the log when nothing came in for so many seconds; 0: never
+# listen: 127.0.0.1         # 0.0.0.0: also for an OpenHop on another computer (then give each modem a token:
+#                           # a connection without it never gets the radio, nor takes it from OpenHop)

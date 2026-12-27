@@ -393,6 +393,14 @@ struct lgw_conf_sx1261_s {
     uint8_t                     lora_rx_sf;         /*!> LoRa RX spreading factor (7-12) */
     uint8_t                     lora_rx_cr;         /*!> LoRa RX coding rate (1=4/5, 2=4/6, 3=4/7, 4=4/8) */
     bool                        lora_rx_boosted;    /*!> LoRa RX boosted LNA gain (true=max sensitivity) */
+    uint16_t                    lora_rx_preamble;   /*!> oeHoe: preamble the LoRa RX looks for, in symbols */
+    bool                        lora_rx_agc_step_fix; /*!> oeHoe: register 0x08A3 AND 0x01, as ST for LoRa (see loragw_sx1250_lora.c) */
+    bool                        lora_rx_agc_lock_fix; /*!> oeHoe: bit 0 of register 0x08B5 */
+    bool                        lora_rx_follow;     /*!> oeHoe: second receiver of a channel, lets go of a packet for a stronger one */
+    bool                        spectrum_enable;    /*!> oeHoe: measure the level of a band; only without the LoRa RX */
+    uint32_t                    spectrum_freq_hz;   /*!> oeHoe: the middle of the first step */
+    uint32_t                    spectrum_step_hz;   /*!> oeHoe: from one step to the next */
+    uint16_t                    spectrum_steps;     /*!> oeHoe: number of steps */
     bool                        tcxo;               /*!> oeHoe: SX1261 clock from a TCXO powered through DIO3 (false: crystal) */
 };
 

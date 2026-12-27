@@ -29,7 +29,7 @@ default_region: EU868
 spi:
   sx1302: /dev/spidev0.0      # CE0 (GPIO8), module pin 51
   sx1261: /dev/spidev0.1      # CE1 (GPIO7), module pin 25
-  speed_hz: 4000000           # fixed in the HAL overlay (loragw_spi.h SPI_SPEED); informative
+  speed_hz: 4000000           # the default of the HAL; another value is passed on (SX130x_conf.spi_speed_hz)
 
 # sysfs GPIO. Number = base + BCM pin; "auto": the base of this Pi's own GPIO
 # controller (512 on a Pi 3 or 4 with kernel 6.6 or newer, 571 on a Pi 5).

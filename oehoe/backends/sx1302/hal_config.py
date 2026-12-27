@@ -12,6 +12,10 @@ region and the backend options:
   ``SX130x_conf.radio_b_lora``: radio B, the second SX1250, as a separate LoRa
   receiver (HAL overlay ``loragw_sx1250_lora.c``); only on a board whose profile
   has ``radio_b_lora.present: true``;
+- without a channel E the backend option ``channel_e`` says what the side radio
+  does (:func:`side_radio`): ``mirror`` writes the settings of channel G into
+  ``sx1261_conf.lora_rx`` with ``follow``, ``spectrum`` writes
+  ``sx1261_conf.spectrum``, and ``standby`` neither;
 - the board profile gives the SPI paths, radios, RSSI offsets and temperature
   compensation, the TX gain table and the GPIO paths;
 - ``options``: manual RF centre, MeshCore sync word, CUSTOM region bounds,
@@ -52,9 +56,10 @@ import functools
 import logging
 import math
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from ..base import ChannelSpec, LoRaParams
+from ...core.spectrum import STEP_HZ as SPECTRUM_STEP_HZ
+from ..base import ChannelSpec, LoRaParams, khz_list, khz_text, mhz_text
 from . import regions
 
 log = logging.getLogger(__name__)
@@ -87,7 +92,32 @@ RADIO_B_SF_RANGE = (7, 12)
 # chose itself on the WM1302 at rest (05-12-2026). The board profile can set its own.
 RADIO_B_AGC_GAINS = (13, 4)
 RADIO_B_POLL_MS = (10, 50)  # the HAL looks at radio B every half shortest packet, within this range
-RADIO_B_RX_PREAMBLE = 16  # as the LoRa RX of the SX1261 (tested with packets of 16 and 17 symbols)
+# The preamble channel E (the SX1261) and channel G (radio B) look for, in symbols. A SX126x starts looking again and
+# again, so the data sheet wants the length of the sender here, or the longest one when it can vary. MeshCore sends 16
+# or 32. Measured on channel E of a SenseCAP M1 (24-12-2026): looking for 8 symbols it missed 14 of 63 strong packets
+# with a preamble of 16 and none of 34 with 32; looking for 16 it missed neither. On two SX1262s on one antenna 32 gave
+# no more than 16.
+SX126X_RX_PREAMBLE = 16
+# What keeps the gain of channel E and G from staying low after a strong signal next to the channel; then a SX126x is
+# deaf for weak packets (measured on channel G, see set_agc_fix() in loragw_sx1250_lora.c). agc_step_fix: register
+# 0x08A3 as the LoRa driver of ST has it, on channel G. agc_lock_fix: bit 0 of 0x08B5, as openhop_core and MeshCore;
+# channel G had it up to 0.17.5, and then missed 28 of 190 packets of a repeater that channel E had, 21 of them while a
+# strong node sent next to the channel. Channel E gets neither: in a count of one night it missed 7 of 2850 packets with
+# 0x08A3 set, and 2 of 3633 without.
+AGC_FIX_DEFAULT = {"agc_step_fix": (RX_PATH_RADIO_B,), "agc_lock_fix": ()}
+# What the side radio does while channel E is off (the backend option channel_e; see side_radio()). mirror: it receives
+# channel G too, lets go of a packet when a stronger one comes over it (channel G holds on to the first), and what only it
+# received goes to OpenHop. spectrum: it measures the level across the band of the board. standby: it waits for the next CAD.
+# The mirror is the default, on a board with a channel G. Measured on a SenseCAP M1 (25-12-2026): of 94 strong packets that
+# came in over a weak one, channel G had 23 and the mirror 90; of 114 strong and 358 weak packets on their own both had
+# every one.
+CHANNEL_E_MIRROR = "mirror"
+CHANNEL_E_SPECTRUM = "spectrum"
+CHANNEL_E_STANDBY = "standby"
+CHANNEL_E_MODES = (CHANNEL_E_MIRROR, CHANNEL_E_SPECTRUM, CHANNEL_E_STANDBY)
+CHANNEL_E_DEFAULT = CHANNEL_E_MIRROR
+CHANNEL_E_OWN = "channel"  # channel E is on: the side radio receives that
+SPECTRUM_STEPS_MAX = 512  # SX1261_SPECTRUM_STEPS_MAX in the HAL overlay
 # Light restart of the LoRa RX of the SX1261 every N s while channel G is on: no longer needed since radio B
 # is reset before its setup (channel E stayed good for 12 minutes without it, with G on its own frequency, no
 # CAD and no transmission, 06-12-2026). Off; the backend option radio_b_sx1261_restart_s switches it on.
@@ -102,7 +132,10 @@ RADIO_B_SX1261_RESTART_S = 0
 LO_MIN_DISTANCE_HZ = 180_000
 LO_FREE_RANGE_HZ = 1_000_000  # without SX1302 channels the centre may move this far
 TX_SF_RANGE = (5, 12)  # every transmission goes through the SX1302 (one antenna)
-TX_62K5_SF_RANGE = (7, 9)  # on 62.5 kHz SF10-SF12 lack LDRO when transmitting (the HAL patch for that is still open)
+# On 62.5 kHz the HAL sends SF10 to SF12 without the low data rate optimisation (SET_PPM_ON in loragw_sx1302.h knows
+# 125 and 250 kHz only), and every receiver expects it there: no one could decode them. Such a channel receives, and its
+# transmissions are refused (tx_problem): refusing the whole plan would take the reception away too.
+TX_62K5_SF_RANGE = (7, 9)
 PHY_SYNC_WORD = 0x12  # lorawan_public is always false
 MAX_PAYLOAD = 255
 
@@ -162,9 +195,11 @@ _DEFAULT_GPIO = {
     "sysfs_root": "/sys/class/gpio",
     "sysfs_base": 512,
     "sx1302_reset": {"bcm": 17, "active_low": False},
-    "power_enable": {"bcm": 18, "active_low": False},
     "sx1261_reset": {"bcm": 5, "active_low": True},
-    "ad5338r_reset": {"bcm": 13, "active_low": True},
+    # Only driven when the profile names them. GPIO18, the power switch on some other boards, is BUSY here: an output of
+    # the side radio.
+    "power_enable": None,
+    "ad5338r_reset": None,
 }
 # ``sysfs_base: auto``: the base of the Raspberry Pi's own GPIO controller, read
 # from sysfs. The 40-pin header is on the RP1 on a Pi 5 and on the SoC on a Pi 3
@@ -228,10 +263,11 @@ def board_tx_gain_lut(board: dict) -> list[dict]:
 
 
 def board_gpio(board: dict) -> dict:
-    """GPIO section with SenseCAP M1 defaults for missing keys.
+    """GPIO section, with defaults for missing keys: the two resets, on the same pins of every supported board.
 
-    A line set to null in the profile (``power_enable: null``) is a line the
-    board does not have: it stays None here (see :func:`has_gpio_line`).
+    A line set to null in the profile (``power_enable: null``), or a power
+    switch or AD5338R that it does not name, is a line the board does not
+    have: it is None here (see :func:`has_gpio_line`).
     """
     gpio = dict(_DEFAULT_GPIO)
     gpio.update(_section(board, "gpio"))
@@ -342,6 +378,57 @@ def radio_b_channel(channels: Iterable[ChannelSpec]) -> Optional[ChannelSpec]:
     return next((ch for ch in channels if ch.rx_path == RX_PATH_RADIO_B), None)
 
 
+@dataclasses.dataclass(frozen=True)
+class SideRadio:
+    """What the side radio does: ``mode`` is CHANNEL_E_OWN or one of CHANNEL_E_MODES, and ``wanted`` what the settings ask
+    of it while channel E is off. ``why``: why it does something else than that. ``channel``: the channel it receives, its
+    own or that of channel G; None when it receives none."""
+
+    mode: str
+    wanted: str
+    why: str = ""
+    channel: Optional[ChannelSpec] = None
+
+
+def spectrum_range(board: dict) -> Optional[tuple[int, int]]:
+    """(lowest frequency in Hz, number of steps of SPECTRUM_STEP_HZ) of the band that the side radio can measure: that of
+    the board. None when its profile gives none."""
+    rng = (board or {}).get("frequency_range_hz")
+    if not isinstance(rng, (list, tuple)) or len(rng) != 2:
+        return None
+    low, high = int(rng[0]), int(rng[1])
+    steps = min(SPECTRUM_STEPS_MAX, (high - low) // SPECTRUM_STEP_HZ)
+    return (low, steps) if steps >= 1 else None
+
+
+def channel_e_default(board: dict) -> str:
+    """What the side radio does while channel E is off and the settings do not say it."""
+    return CHANNEL_E_DEFAULT if board_has_radio_b(board) else CHANNEL_E_STANDBY  # without channel G: nothing to mirror
+
+
+def side_radio(channels: Iterable[ChannelSpec], board: dict, options: Optional[Mapping] = None) -> Optional[SideRadio]:
+    """What the side radio of this board does with this plan; None without a side radio. Channel E comes first; the
+    backend option ``channel_e`` (channel_e_default() when it is not given) is for when that is off."""
+    if _section(board, "sx1261").get("present") is False:
+        return None
+    channels = list(channels)
+    given = (options or {}).get("channel_e")
+    wanted = given if given in CHANNEL_E_MODES else channel_e_default(board)  # validate_plan() refuses another value
+    own = split_plan(channels)[2]
+    if own is not None:
+        return SideRadio(CHANNEL_E_OWN, wanted, channel=own)
+    if wanted == CHANNEL_E_MIRROR:
+        if not board_has_radio_b(board):
+            return SideRadio(CHANNEL_E_STANDBY, wanted, why="this board has no channel G")
+        first = radio_b_channel(channels)
+        if first is None:
+            return SideRadio(CHANNEL_E_STANDBY, wanted, why="channel G is off")
+        return SideRadio(CHANNEL_E_MIRROR, wanted, channel=first)
+    if wanted == CHANNEL_E_SPECTRUM and spectrum_range(board) is None:
+        return SideRadio(CHANNEL_E_STANDBY, wanted, why="the board profile gives no frequency range")
+    return SideRadio(wanted, wanted)
+
+
 def board_has_radio_b(board: dict) -> bool:
     """Can radio B of this board be a separate LoRa receiver (``radio_b_lora.present: true``)?
 
@@ -362,18 +449,24 @@ def radio_b_poll_interval_ms(params: LoRaParams) -> int:
 
 
 def receiver_capabilities() -> dict[str, Any]:
-    """What each receiver can receive, and what the transmitter can send (for the plugin page)."""
+    """What each receiver can receive, and what the transmitter can send (for the plugin page).
+
+    The page shows these next to the fields of OpenHop's radio screen, so they are what validate_channels checks with:
+    the bandwidths and spreading factors of a receiver, and the one sync word of the HAL."""
+    sync = {"sync_words": [PHY_SYNC_WORD]}
     return {
         "receivers": {
             RX_PATH_MULTISF: {"bandwidths_hz": [MULTISF_BANDWIDTH_HZ], "sf": list(MULTISF_SF_RANGE),
-                              "all_sf_at_once": True},
-            RX_PATH_LORA_STD: {"bandwidths_hz": list(LORA_STD_BANDWIDTHS_HZ), "sf": list(LORA_STD_SF_RANGE)},
+                              "all_sf_at_once": True, **sync},
+            RX_PATH_LORA_STD: {"bandwidths_hz": list(LORA_STD_BANDWIDTHS_HZ), "sf": list(LORA_STD_SF_RANGE), **sync},
             RX_PATH_SX1261: {"bandwidths_hz": list(SX1261_BANDWIDTHS_HZ), "sf": list(SX1261_RX_SF_RANGE),
-                             "cad_min_sf": CAD_MIN_SF, "rx_boost": True},
+                             "cad_min_sf": CAD_MIN_SF, "rx_boost": True, **sync},
             RX_PATH_RADIO_B: {"bandwidths_hz": list(RADIO_B_BANDWIDTHS_HZ), "sf": list(RADIO_B_SF_RANGE),
-                              "rx_boost": True, "experimental": True},
+                              "rx_boost": True, "experimental": True, **sync},
         },
         "tx": {"sf": list(TX_SF_RANGE), "sf_62k5": list(TX_62K5_SF_RANGE)},
+        # What the side radio can do while channel E is off (the backend option channel_e).
+        "channel_e": {"modes": list(CHANNEL_E_MODES), "default": CHANNEL_E_DEFAULT},
         # The multi-SF chains and the LoRa standard chain all receive through radio 0,
         # so together they must fit around one RF centre.
         "shared_radio": {
@@ -478,14 +571,59 @@ def hal_time_on_air_ms(params: LoRaParams, size: int) -> int:
     return int(toa_us / 1000.0 + 0.5)
 
 
+def tx_problem(channel: ChannelSpec) -> Optional[str]:
+    """Why this channel cannot transmit with the settings it has now, or None. In words for the log and the page.
+
+    Not a problem of the plan: the channel receives. The modem server refuses its transmissions with this reason, the
+    queue takes none for it, and the backend sends none (Sx1302Backend.transmit)."""
+    params = channel.params
+    lo_sf, hi_sf = TX_62K5_SF_RANGE
+    if params.bandwidth == 62_500 and not lo_sf <= params.spreading_factor <= hi_sf:
+        return f"on 62.5 kHz this board transmits SF{lo_sf} to SF{hi_sf} only, not SF{params.spreading_factor}"
+    return None
+
+
+def transmits(channel: ChannelSpec) -> bool:
+    """Whether packets go out on this channel: transmitting is on, and its settings can be sent."""
+    return channel.tx_enabled and tx_problem(channel) is None
+
+
 def lbt_transmit_time_ms(channels: Sequence[ChannelSpec]) -> int:
     """``transmit_time_ms`` for the LBT channels: above the longest packet of the plan."""
     longest = 0
     for ch in channels:
-        if ch.tx_enabled:
+        if transmits(ch):
             longest = max(longest, hal_time_on_air_ms(ch.params, MAX_PAYLOAD))
     needed = math.floor(longest + LBT_TOA_GUARD_MS) + 1
     return min(LBT_TRANSMIT_TIME_MAX_MS, max(LBT_TRANSMIT_TIME_MS, needed))
+
+
+def _lbt_entry(entries: Sequence[dict], params: LoRaParams) -> Optional[dict]:
+    """The entry of the LBT list that the HAL takes for a packet (is_lbt_channel() in loragw_lbt.c): the first one within
+    10 kHz with its bandwidth, or with 125 kHz for a packet of 62.5 kHz."""
+    return next((e for e in entries if abs(e["freq_hz"] - int(params.frequency)) <= 10_000
+                 and (e["bandwidth"] == params.bandwidth or (params.bandwidth, e["bandwidth"]) == (62_500, 125_000))), None)
+
+
+def _share_thresholds(entries: Sequence[dict], channels: Sequence[ChannelSpec]) -> None:
+    """Channels on the same frequency share an entry of the LBT list, and so an energy threshold: the lowest of those that
+    transmit there. Then no channel transmits over a signal that its own threshold must hold it back for.
+
+    Not a problem for validate_plan(): OpenHop changes one channel at a time, and two channels that swap their frequencies
+    are on the same one in between.
+    """
+    for entry in entries:
+        sharing = [ch for ch in channels if transmits(ch) and _lbt_entry(entries, ch.params) is entry]
+        wanted = {ch.energy_threshold_dbm for ch in sharing}
+        if not wanted:
+            continue  # nothing is transmitted there
+        lowest = min((int(t) for t in wanted if t is not None), default=None)
+        entry["enable"] = lowest is not None
+        entry["rssi_target"] = LBT_PERMIT_ALL_DBM if lowest is None else lowest
+        if len(wanted) > 1:
+            log.warning("channels %s transmit on the same frequency, where the radio can keep only one energy threshold: the "
+                        "lowest, %d dBm, counts for all of them. Give them the same threshold",
+                        " and ".join(ch.id for ch in sharing), lowest)
 
 
 def _normalized_sync_word(value: Any) -> int:
@@ -504,6 +642,35 @@ def _if_in_range(freq_hz: int, bandwidth_hz: int, center_hz: int) -> bool:
 # ---------------------------------------------------------------------------
 # Generator
 # ---------------------------------------------------------------------------
+
+
+def rx_preamble(options: Mapping, rx_path: str) -> int:
+    """The preamble channel E or G looks for: SX126X_RX_PREAMBLE, or for a test what the backend option
+    ``rx_preamble`` gives for its receiver, as in {"sx1261": 32}."""
+    given = options.get("rx_preamble") or {}
+    if isinstance(given, dict) and all(r in (RX_PATH_SX1261, RX_PATH_RADIO_B) for r in given):
+        symbols = given.get(rx_path, SX126X_RX_PREAMBLE)
+        if type(symbols) is int and 6 <= symbols <= 65535:
+            return symbols
+    log.warning("the backend option rx_preamble must be like {\"%s\": %d} (receivers %s and %s, 6 to 65535 symbols), "
+                "not %r; the receiver %s looks for %d symbols", RX_PATH_SX1261, SX126X_RX_PREAMBLE, RX_PATH_SX1261,
+                RX_PATH_RADIO_B, options.get("rx_preamble"), rx_path, SX126X_RX_PREAMBLE)
+    return SX126X_RX_PREAMBLE
+
+
+def agc_fix(options: Mapping, rx_path: str) -> dict[str, bool]:
+    """agc_step_fix and agc_lock_fix for channel E or G: AGC_FIX_DEFAULT, or for a test the backend option of
+    that name with the receivers that get it, as in ["radio_b"]."""
+    found = {}
+    for name, default in AGC_FIX_DEFAULT.items():
+        given = options.get(name)
+        if given is not None and not (isinstance(given, (list, tuple))
+                                      and all(r in (RX_PATH_SX1261, RX_PATH_RADIO_B) for r in given)):
+            log.warning("the backend option %s must be a list of receivers (%s, %s), not %r; the default is used: %s",
+                        name, RX_PATH_SX1261, RX_PATH_RADIO_B, given, ", ".join(default) or "none")
+            given = None
+        found[name] = rx_path in (default if given is None else given)
+    return found
 
 
 def generate_hal_config(
@@ -527,7 +694,7 @@ def generate_hal_config(
     center = compute_center_hz(channels, region, options.get("rf_center_hz"),
                                int(options.get("lo_min_distance_hz", LO_MIN_DISTANCE_HZ)))
     if not active_freqs and not options.get("rf_center_hz"):
-        log.warning("no channels: using the default RF centre %d Hz of region %s", center, region)
+        log.info("no channel on A to F: the RF centre stays on %d Hz, the default of region %s", center, region)
 
     # Multi-SF channels outside the IF range are switched off
     # (validate_plan() reports them as an error before it gets this far).
@@ -588,6 +755,7 @@ def generate_hal_config(
     lbt_rssi_target = min(lbt_thresholds) if lbt_thresholds else LBT_DEFAULT_THRESHOLD_DBM
     if not lbt_enabled:
         lbt_channels = []  # nb_channel 0: the HAL skips LBT
+    _share_thresholds(lbt_channels, channels)
 
     # --- Spectral scan (always off, values kept for a manual re-enable) -------
     scan_start = ((center - 800_000) // 200_000) * 200_000
@@ -610,20 +778,32 @@ def generate_hal_config(
     for idx in range(MULTISF_SLOTS):
         chan_configs.setdefault(f"chan_multiSF_{idx}", {"enable": False, "radio": 0, "if": 0})
 
-    # --- Channel E: LoRa RX on the SX1261 --------------------------------------
+    # --- Channel E: LoRa RX on the SX1261, of its own channel or as the mirror of channel G ---------
     rx_boost_default = bool(sx1261_board.get("rx_boost_default", True))
-    if sx1261 is not None:
+    side = side_radio(channels, board, options)
+    received = side.channel if side is not None else None
+    if received is not None:
         lora_rx = {
             "enable": True,
-            "freq_hz": int(sx1261.params.frequency),
-            "bandwidth": int(sx1261.params.bandwidth),
-            "spreading_factor": int(sx1261.params.spreading_factor),
-            "coding_rate": int(sx1261.params.coding_rate) - 4,
-            "boosted": rx_boost_default if sx1261.rx_boost is None else bool(sx1261.rx_boost),
+            "freq_hz": int(received.params.frequency),
+            "bandwidth": int(received.params.bandwidth),
+            "spreading_factor": int(received.params.spreading_factor),
+            "coding_rate": int(received.params.coding_rate) - 4,
+            "boosted": rx_boost_default if received.rx_boost is None else bool(received.rx_boost),
+            "preamble": rx_preamble(options, RX_PATH_SX1261),
+            **agc_fix(options, RX_PATH_SX1261),
             "sync_word": sync_word,
         }
+        if side.mode == CHANNEL_E_MIRROR:
+            lora_rx["follow"] = True
     else:
         lora_rx = {"enable": False, **SX1261_LORA_RX_DEFAULT, "boosted": rx_boost_default, "sync_word": sync_word}
+    # ... or the level across the band of the board.
+    spectrum: dict[str, Any] = {}
+    if side is not None and side.mode == CHANNEL_E_SPECTRUM:
+        low, steps = spectrum_range(board)
+        spectrum = {"spectrum": {"enable": True, "freq_hz": low + SPECTRUM_STEP_HZ // 2, "step_hz": SPECTRUM_STEP_HZ,
+                                 "steps": steps, "boosted": rx_boost_default}}
 
     # --- Channel F: chan_Lora_std ---------------------------------------------
     if lora_std is not None:
@@ -661,7 +841,8 @@ def generate_hal_config(
             "bandwidth": int(radio_b.params.bandwidth),
             "spreading_factor": int(radio_b.params.spreading_factor),
             "coding_rate": int(radio_b.params.coding_rate) - 4,
-            "preamble": RADIO_B_RX_PREAMBLE,
+            "preamble": rx_preamble(options, RX_PATH_RADIO_B),
+            **agc_fix(options, RX_PATH_RADIO_B),
             "boosted": (bool(radio_b_board.get("rx_boost_default", True)) if radio_b.rx_boost is None
                         else bool(radio_b.rx_boost)),
             "poll_interval_ms": radio_b_poll_interval_ms(radio_b.params),
@@ -765,6 +946,7 @@ def generate_hal_config(
                 # false = crystal (the state after every reset). See the board profile.
                 "tcxo": bool(sx1261_board.get("tcxo", False)),
                 "lora_rx": lora_rx,
+                **spectrum,
                 "spectral_scan": spectral_scan,
                 "lbt": {
                     "enable": lbt_enabled,
@@ -815,7 +997,7 @@ def generate_hal_config(
 
     log.info(
         "HAL config: centre %d Hz, %d multi-SF, lora_std %s, sx1261 %s, LBT %s (%d channels), sync word 0x%04X",
-        center, len(multisf), "on" if chan_lora_std["enable"] else "off", "on" if lora_rx["enable"] else "off",
+        center, len(multisf), "on" if chan_lora_std["enable"] else "off", side.mode if side is not None else "absent",
         "on" if lbt_enabled else "off", len(lbt_channels), sync_word,
     )
     return conf
@@ -856,6 +1038,15 @@ def spectral_scan_enabled(conf: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _tx_powers_text(powers: list[int]) -> str:
+    """The TX powers of a board in words: "this board sends 12 to 27 dBm"."""
+    if not powers:
+        return "this board has no table of TX powers"
+    if powers == list(range(powers[0], powers[-1] + 1)):
+        return f"this board sends {powers[0]} to {powers[-1]} dBm"
+    return "this board only sends " + ", ".join(str(p) for p in powers) + " dBm"
+
+
 def validate_plan(
     channels: Sequence[ChannelSpec],
     board: dict,
@@ -873,6 +1064,10 @@ def validate_plan(
     if not regions.is_known_region(code):
         problems.append(f"unknown region '{region}' (known: {', '.join(regions.list_region_codes())})")
 
+    channel_e = options.get("channel_e")
+    if channel_e is not None and channel_e not in CHANNEL_E_MODES:
+        problems.append(f"the backend option channel_e must be one of {', '.join(CHANNEL_E_MODES)}, not {channel_e!r}")
+
     seen_ids: set[str] = set()
     counts = {path: 0 for path in RX_PATHS}
     for ch in channels:
@@ -887,18 +1082,18 @@ def validate_plan(
         counts[ch.rx_path] += 1
         bw, sf = ch.params.bandwidth, ch.params.spreading_factor
         if ch.rx_path == RX_PATH_MULTISF and bw != MULTISF_BANDWIDTH_HZ:
-            problems.append(f"{where}: a multi-SF chain only receives 125 kHz, not {bw} Hz")
+            problems.append(f"{where}: a multi-SF chain only receives {khz_text(MULTISF_BANDWIDTH_HZ)}, not {khz_text(bw)}")
         if ch.rx_path == RX_PATH_LORA_STD and bw not in LORA_STD_BANDWIDTHS_HZ:
-            problems.append(f"{where}: the Lora_std chain receives 125, 250 or 500 kHz, not {bw} Hz")
+            problems.append(f"{where}: the Lora_std chain receives {khz_list(LORA_STD_BANDWIDTHS_HZ)}, not {khz_text(bw)}")
         if ch.rx_path == RX_PATH_RADIO_B:
             if bw not in RADIO_B_BANDWIDTHS_HZ:
-                problems.append(f"{where}: radio B receives 62.5 to 500 kHz, not {bw} Hz")
+                problems.append(f"{where}: radio B receives {khz_list(RADIO_B_BANDWIDTHS_HZ)}, not {khz_text(bw)}")
             lo, hi = RADIO_B_SF_RANGE
             if not lo <= sf <= hi:
                 problems.append(f"{where}: radio B needs SF{lo} to SF{hi}, not SF{sf}")
         if ch.rx_path == RX_PATH_SX1261:
             if bw not in SX1261_BANDWIDTHS_HZ:
-                problems.append(f"{where}: the SX1261 receives 62.5 to 500 kHz, not {bw} Hz")
+                problems.append(f"{where}: the SX1261 receives {khz_list(SX1261_BANDWIDTHS_HZ)}, not {khz_text(bw)}")
             lo, hi = SX1261_RX_SF_RANGE
             if not lo <= sf <= hi:
                 problems.append(f"{where}: LoRa RX on the SX1261 needs SF{lo} to SF{hi} (the HAL turns SF{sf} into SF8)")
@@ -943,9 +1138,10 @@ def validate_plan(
         if ch.rx_path in (RX_PATH_MULTISF, RX_PATH_LORA_STD) and ch.params.bandwidth in LORA_STD_BANDWIDTHS_HZ:
             if not _if_in_range(ch.params.frequency, ch.params.bandwidth, center):
                 problems.append(
-                    f"channel '{ch.id}': {ch.params.frequency} Hz is {abs(ch.params.frequency - center)} Hz from the "
-                    f"RF centre {center} Hz of RF0/RF1; at {ch.params.bandwidth} Hz the limit is "
-                    f"{max_if_offset_hz(ch.params.bandwidth)} Hz"
+                    f"channel '{ch.id}': {mhz_text(ch.params.frequency)} is "
+                    f"{khz_text(abs(ch.params.frequency - center))} from the RF centre ({mhz_text(center)}) that the "
+                    f"SX1302 channels share; at {khz_text(ch.params.bandwidth)} the limit is "
+                    f"{khz_text(max_if_offset_hz(ch.params.bandwidth))}"
                 )
 
     # The RF centre (the oscillators of the SX1250's in the I/Q mode) never within LO_MIN_DISTANCE_HZ of
@@ -974,8 +1170,8 @@ def validate_plan(
             hi = ch.params.frequency + ch.params.bandwidth // 2
             if lo < lo_b or hi > hi_b:
                 problems.append(
-                    f"channel '{ch.id}': {ch.params.frequency / 1e6:g} MHz with {ch.params.bandwidth / 1000:g} kHz "
-                    f"({lo / 1e6:g}-{hi / 1e6:g} MHz) is outside the frequency range of "
+                    f"channel '{ch.id}': {mhz_text(ch.params.frequency)} with {khz_text(ch.params.bandwidth)} "
+                    f"({mhz_text(lo)[:-4]}-{mhz_text(hi)}) is outside the frequency range of "
                     f"{board.get('name', 'the board')} ({lo_b / 1e6:g}-{hi_b / 1e6:g} MHz)"
                 )
 
@@ -989,30 +1185,26 @@ def validate_plan(
         )
         lut_powers = sorted({e["rf_power"] for e in board_tx_gain_lut(board)})
         for ch in channels:
-            if not ch.tx_enabled:
-                continue
+            if not transmits(ch):
+                continue  # also a channel whose settings cannot be sent (tx_problem): it receives, nothing goes out
             f = ch.params.frequency
             if not tx_min <= f <= tx_max:
-                problems.append(f"channel '{ch.id}': TX at {f} Hz is outside {tx_min}-{tx_max} Hz of region {code}")
+                problems.append(f"channel '{ch.id}': TX at {mhz_text(f)} is outside {tx_min / 1e6:g}-{tx_max / 1e6:g} MHz "
+                                f"of region {code}")
             if ch.params.tx_power not in lut_powers:
-                lower = [p for p in lut_powers if p <= ch.params.tx_power]
-                used = lower[-1] if lower else (lut_powers[0] if lut_powers else None)
-                problems.append(
-                    f"channel '{ch.id}': TX power {ch.params.tx_power} dBm is not in the TX gain table "
-                    f"({lut_powers[0] if lut_powers else '?'}-{lut_powers[-1] if lut_powers else '?'} dBm); "
-                    f"the HAL would use {used} dBm"
-                )
+                # The HAL would silently take another step of the table: refused, so nothing goes out at another power.
+                problems.append(f"channel '{ch.id}': TX power {ch.params.tx_power} dBm: {_tx_powers_text(lut_powers)}")
 
     # Energy threshold, built on HAL LBT: with a threshold on any channel,
     # every TX goes through lgw_lbt_start().
     if any(ch.energy_threshold_dbm is not None for ch in channels):
         for ch in channels:
-            if ch.tx_enabled and ch.params.bandwidth not in LBT_BANDWIDTHS_HZ:
+            if transmits(ch) and ch.params.bandwidth not in LBT_BANDWIDTHS_HZ:
                 problems.append(
                     f"channel '{ch.id}': with an energy threshold on any channel every TX goes through the HAL's LBT, which does not support "
-                    f"{ch.params.bandwidth} Hz (62.5, 125 or 250 kHz only)"
+                    f"{khz_text(ch.params.bandwidth)} ({khz_list(LBT_BANDWIDTHS_HZ)} only)"
                 )
-        longest = max((hal_time_on_air_ms(ch.params, MAX_PAYLOAD) for ch in channels if ch.tx_enabled), default=0)
+        longest = max((hal_time_on_air_ms(ch.params, MAX_PAYLOAD) for ch in channels if transmits(ch)), default=0)
         if longest + LBT_TOA_GUARD_MS >= LBT_TRANSMIT_TIME_MAX_MS:
             problems.append(f"a 255-byte packet takes {longest} ms; with an energy threshold the HAL allows at most {LBT_TRANSMIT_TIME_MAX_MS} ms")
 
@@ -1021,6 +1213,6 @@ def validate_plan(
     if sx1261_board.get("present") is False:
         if counts[RX_PATH_SX1261]:
             problems.append("the board profile has no SX1261, so an sx1261 channel is not possible")
-        if any(ch.cad_enabled or ch.energy_threshold_dbm is not None for ch in channels if ch.tx_enabled):
+        if any(ch.cad_enabled or ch.energy_threshold_dbm is not None for ch in channels if transmits(ch)):
             problems.append("the board profile has no SX1261, which CAD and LBT need")
     return problems

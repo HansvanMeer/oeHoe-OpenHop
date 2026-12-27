@@ -10,11 +10,13 @@
 #   --keep-openhop-config   leave radios, fabric and oeHoe's sensors in OpenHop's config.yaml as they are
 #   --purge                 also remove /etc/oehoe and /var/lib/oehoe (backups in /var/backups/oehoe stay)
 #   --revert-system         also remove the system drop-ins (modprobe, modules-load, watchdog, journald)
+#                           and the tuning at boot of "oehoe-plugin setup" (not with the plugin on this Pi)
 #   --help                  this text
 #
 # Boot settings in config.txt and cmdline.txt (SPI, I2C, core_freq_min,
-# gpu_mem, spidev.bufsiz) are left in place; the originals are in
-# /var/backups/oehoe/*.before-oehoe (up to 0.17.2: *.voor-oehoe).
+# gpu_mem, spidev.bufsiz, the UART for a GPS) are left in place; the originals
+# are in /var/backups/oehoe/*.before-oehoe (up to 0.17.2: *.voor-oehoe), or next
+# to these files when "oehoe-plugin setup" was the first to change them.
 set -euo pipefail
 
 PREFIX=/opt/oehoe
@@ -52,12 +54,14 @@ systemctl disable --now oehoe-radio.service 2>/dev/null || true
 if [[ $RESTORE_OPENHOP -eq 1 && -f "$OPENHOP_CONFIG" ]]; then
     if [[ -x "$PREFIX/venv/bin/oehoe-radio" ]]; then
         info "Restoring OpenHop's radio settings (radios, fabric) and removing oeHoe's sensors"
+        # Also when you stop this script halfway: OpenHop runs again when it ends.
+        trap 'systemctl start openhop-repeater.service 2>/dev/null || true' EXIT
         systemctl stop openhop-repeater.service 2>/dev/null || true
-        if "$PREFIX/venv/bin/oehoe-radio" restore-openhop-config --openhop-config "$OPENHOP_CONFIG" --backup-dir "$BACKUPS"; then
-            systemctl start openhop-repeater.service 2>/dev/null || true
-        else
+        if ! "$PREFIX/venv/bin/oehoe-radio" restore-openhop-config --openhop-config "$OPENHOP_CONFIG" --backup-dir "$BACKUPS"; then
             warn "restoring failed; OpenHop's config.yaml was not changed. Backups: $BACKUPS"
+            warn "if OpenHop still has the radios of oeHoe, choose its own radio in OpenHop (Configuration, Radio Hardware)"
         fi
+        systemctl start openhop-repeater.service 2>/dev/null || true  # also after a failure: never left stopped
     else
         warn "oehoe-radio not found; OpenHop's config.yaml was not changed. Backups: $BACKUPS"
     fi
@@ -75,6 +79,13 @@ if [[ $REVERT_SYSTEM -eq 1 ]]; then
           /etc/systemd/journald.conf.d/zz-oehoe.conf
     systemctl daemon-reexec || true
     systemctl restart systemd-journald || true
+    # The tuning at every boot that "oehoe-plugin setup" installs (a board with a GPS needed that step up to 0.17.5).
+    # With the plugin on this Pi it is the plugin's, and it stays.
+    if [[ -f /etc/systemd/system/oehoe-tune.service && ! -d /var/lib/openhop_repeater/plugins/oehoe ]]; then
+        systemctl disable --now oehoe-tune.service 2>/dev/null || true
+        rm -f /etc/systemd/system/oehoe-tune.service /usr/local/sbin/oehoe-tune
+        systemctl daemon-reload
+    fi
 fi
 
 if [[ $PURGE -eq 1 ]]; then

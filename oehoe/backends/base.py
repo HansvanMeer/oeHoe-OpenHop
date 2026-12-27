@@ -3,9 +3,8 @@
 """Contract between the addon core and a radio backend.
 
 The core (modem servers, TX scheduler, RX pipeline) knows nothing about the
-hardware. A backend (for example ``sx1302`` for the SenseCAP M1, or later
-``sx126x`` for the lora-pcbs boards) drives the hardware and follows this
-contract:
+hardware. A backend (for example ``sx1302`` for the SenseCAP M1) drives the
+hardware and follows this contract:
 
 - ``start()`` powers up the hardware with a channel plan and reports every
   received frame through ``on_rx`` and every health event through
@@ -28,11 +27,36 @@ from __future__ import annotations
 
 import abc
 import dataclasses
+import math
 import time
 from typing import Any, Callable, Optional
 
 # Supported LoRa bandwidths in Hz.
 BANDWIDTHS_HZ = (62500, 125000, 250000, 500000)
+# What a channel of any board takes, as (lowest, highest): LoRaParams.problems checks with these, and the plugin page
+# shows them next to the fields of OpenHop (receiver_caps in runtime.json). A board narrows them for its own receivers.
+SF_RANGE = (5, 12)
+CODING_RATE_RANGE = (5, 8)  # 4/5 to 4/8
+PREAMBLE_RANGE = (6, 65535)  # symbols
+TX_POWER_RANGE_DBM = (-9, 30)
+
+
+def mhz_text(hz: float) -> str:
+    """A frequency as OpenHop and the plugin page write it: three decimals, more only when it has them
+    (869618000 -> '869.618 MHz', 869462500 -> '869.4625 MHz'). For what a user reads: why a setting is refused."""
+    whole, _, decimals = f"{hz / 1e6:.6f}".rstrip("0").partition(".")
+    return f"{whole}.{decimals.ljust(3, '0')} MHz"
+
+
+def khz_text(hz: float) -> str:
+    """A bandwidth or a distance in kHz, without needless zeros: 62500 -> '62.5 kHz', 125000 -> '125 kHz'."""
+    return f"{hz / 1e3:.3f}".rstrip("0").rstrip(".") + " kHz"
+
+
+def khz_list(hz_values) -> str:
+    """Bandwidths in words: (125000, 250000, 500000) -> '125, 250 or 500 kHz'."""
+    names = [khz_text(hz)[:-4] for hz in hz_values]
+    return (", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0]) + " kHz"
 
 # Outcome of a transmission.
 TX_SENT = "sent"  # transmitted
@@ -57,17 +81,16 @@ class LoRaParams:
         """Return a list of problems with the values (empty when valid)."""
         out: list[str] = []
         if not 100_000_000 <= self.frequency <= 1_100_000_000:
-            out.append(f"frequency {self.frequency} Hz is outside 100 to 1100 MHz")
+            out.append(f"frequency {mhz_text(self.frequency)} is outside 100 to 1100 MHz")
         if self.bandwidth not in BANDWIDTHS_HZ:
-            out.append(f"bandwidth {self.bandwidth} Hz is not supported")
-        if not 5 <= self.spreading_factor <= 12:
-            out.append(f"spreading factor {self.spreading_factor} is outside 5 to 12")
-        if not 5 <= self.coding_rate <= 8:
-            out.append(f"coding rate {self.coding_rate} is outside 5 to 8")
-        if not 6 <= self.preamble_length <= 65535:
-            out.append(f"preamble length {self.preamble_length} is outside 6 to 65535")
-        if not -9 <= self.tx_power <= 30:
-            out.append(f"TX power {self.tx_power} dBm is outside -9 to 30")
+            out.append(f"bandwidth {khz_text(self.bandwidth)} is not one of {khz_list(BANDWIDTHS_HZ)}")
+        for value, (low, high), what, unit in (
+                (self.spreading_factor, SF_RANGE, "spreading factor", ""),
+                (self.coding_rate, CODING_RATE_RANGE, "coding rate", ""),
+                (self.preamble_length, PREAMBLE_RANGE, "preamble length", ""),
+                (self.tx_power, TX_POWER_RANGE_DBM, "TX power", " dBm")):
+            if not low <= value <= high:
+                out.append(f"{what} {value}{unit} is outside {low} to {high}")
         return out
 
 
@@ -96,6 +119,18 @@ class ChannelSpec:
     # makes their values comparable. Applied by the core, not by the backend.
     rssi_offset_db: float = 0.0
 
+    @property
+    def noise_key(self) -> tuple:
+        """What the noise floor of the channel depends on: when one of these changes, what was measured before does not count
+        any more."""
+        return self.rx_path, self.params.frequency, self.params.bandwidth, self.rssi_offset_db
+
+
+# The SNR that a chip reports stops at 4 to 13 dB, however strong the frame is, so the noise that follows from a strong frame
+# is tens of dB too high. Below this SNR the noise from the median frame stays the same within 1.5 dB (measured with 108,000
+# frames on an SX1250, an SX1261 and two SX1262; and 640 strong ones on an SX1302 at 125 kHz, with an SNR of 4 to 8 dB).
+NOISE_BELOW_SNR_DB = 4.0
+
 
 @dataclasses.dataclass
 class RxFrame:
@@ -108,12 +143,30 @@ class RxFrame:
     rssi: float  # dBm
     snr: float  # dB
     crc_ok: bool = True
-    coding_rate: Optional[int] = None
+    coding_rate: Optional[int] = None  # of the sender, from the header of the frame; None when the radio does not tell it
     source: str = ""  # for example "sx1302" or "sx1261"
     tmst: Optional[int] = None  # concentrator counter in µs, when known
     received_at: float = dataclasses.field(default_factory=time.monotonic)
     signal_rssi: Optional[float] = None  # dBm, when the radio gives it apart from the channel RSSI
     received_utc: float = dataclasses.field(default_factory=time.time)  # when it reached oeHoe, UTC
+    # A header that failed its check: no payload (crc_ok False), the RSSI as the radio measured it right after
+    # the error (instantaneous), the SNR None when the radio gives none. Only counted and logged, never passed on.
+    header_error: bool = False
+    # The frequency of the sender minus that of this receiver, in Hz, when the radio measures it, and the correction of
+    # the frequency of this receiver (Hz) that it was measured with.
+    freq_offset_hz: Optional[float] = None
+    freq_correction_hz: int = 0
+    # From a second receiver of the channel: it goes to ``on_second_rx`` too, so what is counted per receiver counts it
+    # there (oehoe/core/nodes.py).
+    second: bool = False
+
+    @property
+    def noise_dbm(self) -> Optional[float]:
+        """The noise in the channel during this frame, on the scale of its RSSI; None for a frame that is too strong to tell
+        (NOISE_BELOW_SNR_DB). The RSSI of a frame is its signal and the noise together, the SNR their ratio."""
+        if self.snr is None or self.snr >= NOISE_BELOW_SNR_DB:
+            return None
+        return self.rssi - 10.0 * math.log10(1.0 + 10.0 ** (self.snr / 10.0))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -137,6 +190,14 @@ class CadOutcome:
     # or, when the CAD did not finish: "cad_timeout", "cad_error", "scan_error", "no_answer"
     duration_ms: Optional[float] = None
     noisefloor_dbm: Optional[float] = None
+    # What a backend knows of how it checked, for the frame log and the status (empty when it does not say):
+    started_utc: Optional[float] = None  # when the CAD began (time.time())
+    symbols: Optional[int] = None  # the symbols it listened for, and its cadDetPeak and cadDetMin
+    det_peak: Optional[int] = None
+    det_min: Optional[int] = None
+    settings_from: str = ""  # "OpenHop" (its SET_CAD_PARAMS) or "oeHoe" (the default of the backend)
+    radio: str = ""  # the radio that checked, on a board with a radio per channel
+    frame_on: str = ""  # busy without a CAD: a frame came in on this radio
 
     @property
     def finished(self) -> bool:
@@ -163,6 +224,7 @@ class TxResult:
     cad: Optional[CadOutcome] = None
     lbt: Optional[LbtOutcome] = None
     error: Optional[str] = None
+    assumed: bool = False  # TX_SENT without a word from the radio: counted as sent, but its timing says nothing
 
     @property
     def ok(self) -> bool:
@@ -177,10 +239,16 @@ class HealthEvent:
     severity: str = "info"  # "info", "warning" or "error"
     detail: str = ""
     at: float = dataclasses.field(default_factory=time.time)
+    # A line of normal working that comes again and again (the mirror that received a frame the first receiver missed):
+    # for the log, where it helps a search, and not for the list of events on the page. Only for "info".
+    routine: bool = False
 
 
 RxCallback = Callable[[RxFrame], None]
 EventCallback = Callable[[HealthEvent], None]
+# A frame of a second receiver, and whether the first receiver of its channel reported the same transmission (None: not
+# known, for a frame with a CRC or header error)
+SecondRxCallback = Callable[[RxFrame, Optional[bool]], None]
 
 
 class RadioBackend(abc.ABC):
@@ -195,6 +263,16 @@ class RadioBackend(abc.ABC):
 
     #: Short name, for example "sx1302" or "sim".
     name: str = "backend"
+
+    #: Set by the core before :meth:`start`: every frame of a second receiver, also with an error, for the frame log and
+    #: for what is counted per receiver. A backend with a second radio on the channel of the first gives each transmission
+    #: once through ``on_rx``, and calls this (in the event loop) for each frame that second radio received.
+    on_second_rx: Optional[SecondRxCallback] = None
+
+    def first_frames(self) -> list[tuple[RxFrame, bool]]:
+        """For a backend with a second receiver on a channel: the frames that went through ``on_rx`` from the first one, and of
+        which it became known since the last call whether the second receiver had the same transmission too."""
+        return []
 
     @abc.abstractmethod
     async def start(
@@ -213,6 +291,11 @@ class RadioBackend(abc.ABC):
     async def reconfigure(self, channels: list[ChannelSpec]) -> None:
         """Apply a new channel plan (may restart the hardware)."""
 
+    def update_channels(self, channels: list[ChannelSpec]) -> None:
+        """The channel plan changed without a need to restart the hardware, for example a new TX power or
+        preamble, which go with each packet: keep it, so that what the backend reports about its channels
+        follows OpenHop at once. The core calls it instead of :meth:`reconfigure` for such a change."""
+
     @abc.abstractmethod
     async def transmit(self, channel: ChannelSpec, payload: bytes) -> TxResult:
         """Send one packet on one channel, with the energy threshold as configured.
@@ -230,9 +313,27 @@ class RadioBackend(abc.ABC):
         """
         return CadOutcome(enabled=False, reason="unsupported")
 
+    async def rearm(self, channel: ChannelSpec) -> CadOutcome:
+        """Set the receiver of this channel up again with a CAD, for the watchdog of the core
+        (:meth:`rx_watchdog_channels`): also on a channel that has no CAD before its transmissions.
+
+        ``enabled`` False or the reason ``no_answer`` says that it was not done. The core never
+        calls this concurrently with ``transmit()``.
+        """
+        return await self.cad(channel)
+
     def validate_channels(self, channels: list[ChannelSpec]) -> list[str]:
         """Check whether the channel plan fits this hardware; return the problems."""
         return []
+
+    def tx_problem(self, channel: ChannelSpec) -> Optional[str]:
+        """Why this hardware cannot transmit on this channel with the settings it has now, or None.
+
+        For settings that the hardware receives but cannot send: the plan is good and the channel receives, and the
+        core refuses the transmissions with this reason (in words for the log and the page). Not for a channel on which
+        transmitting is switched off (``tx_enabled``): that is the choice of the user.
+        """
+        return None
 
     def supports_rx_boost(self, channel: ChannelSpec) -> bool:
         """Whether the receiver of this channel has a boosted RX gain (SET_RX_BOOST)."""
@@ -246,8 +347,23 @@ class RadioBackend(abc.ABC):
         """Best estimate of the noise floor of a channel, or None."""
         return None
 
+    def second_noise_floor_dbm(self, channel_id: str) -> Optional[float]:
+        """The noise floor of the second receiver of this channel (``on_second_rx``), at the antenna connector as that of
+        the channel; None: it has none, or its noise is not measured apart."""
+        return None
+
+    def rx_extra_offset_db(self, channel: ChannelSpec) -> float:
+        """dB to add to every RSSI of this channel on top of its ``rssi_offset_db``: a gain that
+        the board changes itself while it runs. 0 by default."""
+        return 0.0
+
     def temperature_c(self) -> Optional[float]:
         """Temperature of the radio or concentrator, or None."""
+        return None
+
+    def spectrum_page(self) -> Optional[dict[str, Any]]:
+        """The chart of the level across the band for the plugin page (``core/spectrum.py``), while a radio of this backend
+        measures it and the board has no extension that shows it; else None."""
         return None
 
     def status(self) -> dict[str, Any]:

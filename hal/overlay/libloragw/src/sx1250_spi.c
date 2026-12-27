@@ -34,6 +34,9 @@ License: Revised BSD License, see LICENSE.TXT file include in the project
  * oeHoe: command_size is 16 bits, as in sx1261_spi.c. With 8 bits a transfer of 256 bytes or more (a
  * READ_BUFFER of a LoRa packet of 252 to 255 bytes from radio B, channel G) wrapped around: the ioctl
  * sent only the remainder and the caller got uninitialised bytes as the packet.
+ *
+ * oeHoe: a read of 96 bytes or more goes in pieces of one SPI message (lgw_spi_read_transfers, loragw_spi.h). As
+ * one transfer a packet of 92 to 105 bytes came back with old bytes in it when polling_limit_us was 250.
  */
 
 
@@ -127,8 +130,8 @@ int sx1250_spi_r(void *com_target, uint8_t spi_mux_target, sx1250_op_code_t op_c
     uint8_t out_buf[cmd_size + size];
     uint16_t command_size; /* oeHoe: was uint8_t, wrapped at 256 bytes */
     uint8_t in_buf[ARRAY_SIZE(out_buf)];
-    struct spi_ioc_transfer k;
-    int a, i;
+    struct spi_ioc_transfer k[LGW_SPI_READ_TRANSFERS]; /* oeHoe: was one transfer */
+    int a, i, n;
 
     /* wait BUSY */
     wait_ms(WAIT_BUSY_SX1250_MS);
@@ -149,14 +152,11 @@ int sx1250_spi_r(void *com_target, uint8_t spi_mux_target, sx1250_op_code_t op_c
 
     /* I/O transaction */
     memset(&k, 0, sizeof(k)); /* clear k */
-    k.tx_buf = (unsigned long) out_buf;
-    k.rx_buf = (unsigned long) in_buf;
-    k.len = command_size;
-    k.cs_change = 0;
-    a = ioctl(com_device, SPI_IOC_MESSAGE(1), &k);
+    n = lgw_spi_read_transfers(k, out_buf, in_buf, command_size);
+    a = ioctl(com_device, SPI_IOC_MESSAGE(n), &k);
 
     /* determine return code */
-    if (a != (int)k.len) {
+    if (a != (int)command_size) {
         DEBUG_MSG("ERROR: SPI READ FAILURE\n");
         return LGW_SPI_ERROR;
     } else {

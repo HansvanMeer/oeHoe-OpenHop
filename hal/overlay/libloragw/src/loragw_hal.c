@@ -925,6 +925,14 @@ int lgw_sx1261_setconf(struct lgw_conf_sx1261_s * conf) {
     CONTEXT_SX1261.lora_rx_sf = conf->lora_rx_sf;
     CONTEXT_SX1261.lora_rx_cr = conf->lora_rx_cr;
     CONTEXT_SX1261.lora_rx_boosted = conf->lora_rx_boosted;
+    CONTEXT_SX1261.lora_rx_preamble = conf->lora_rx_preamble; /* oeHoe */
+    CONTEXT_SX1261.lora_rx_agc_step_fix = conf->lora_rx_agc_step_fix; /* oeHoe */
+    CONTEXT_SX1261.lora_rx_agc_lock_fix = conf->lora_rx_agc_lock_fix; /* oeHoe */
+    CONTEXT_SX1261.lora_rx_follow = conf->lora_rx_follow; /* oeHoe */
+    CONTEXT_SX1261.spectrum_enable = conf->spectrum_enable; /* oeHoe */
+    CONTEXT_SX1261.spectrum_freq_hz = conf->spectrum_freq_hz;
+    CONTEXT_SX1261.spectrum_step_hz = conf->spectrum_step_hz;
+    CONTEXT_SX1261.spectrum_steps = conf->spectrum_steps;
     CONTEXT_SX1261.tcxo = conf->tcxo; /* oeHoe */
 
     return LGW_HAL_SUCCESS;
@@ -1318,11 +1326,14 @@ int lgw_start(void) {
 
         /* Configure and start SX1261 LoRa RX for Channel E */
         if (CONTEXT_SX1261.lora_rx_enable) {
+            sx1261_lora_rx_set_agc_fix(CONTEXT_SX1261.lora_rx_agc_step_fix, CONTEXT_SX1261.lora_rx_agc_lock_fix); /* oeHoe */
+            sx1261_lora_rx_set_follow(CONTEXT_SX1261.lora_rx_follow); /* oeHoe */
             err = sx1261_lora_rx_configure(CONTEXT_SX1261.lora_rx_freq,
                                             CONTEXT_SX1261.lora_rx_bw,
                                             CONTEXT_SX1261.lora_rx_sf,
                                             CONTEXT_SX1261.lora_rx_cr,
-                                            CONTEXT_SX1261.lora_rx_boosted);
+                                            CONTEXT_SX1261.lora_rx_boosted,
+                                            CONTEXT_SX1261.lora_rx_preamble);
             if (err == LGW_REG_SUCCESS) {
                 err = sx1261_lora_rx_start();
                 if (err != LGW_REG_SUCCESS) {
@@ -1330,6 +1341,12 @@ int lgw_start(void) {
                 }
             } else {
                 printf("WARNING: failed to configure SX1261 LoRa RX\n");
+            }
+        } else if (CONTEXT_SX1261.spectrum_enable) { /* oeHoe: without a channel it measures the level of the band */
+            err = sx1261_spectrum_configure(CONTEXT_SX1261.spectrum_freq_hz, CONTEXT_SX1261.spectrum_step_hz,
+                                            CONTEXT_SX1261.spectrum_steps, CONTEXT_SX1261.lora_rx_boosted);
+            if (err != LGW_REG_SUCCESS) {
+                printf("WARNING: the SX1261 does not measure the level of the band\n");
             }
         }
     }

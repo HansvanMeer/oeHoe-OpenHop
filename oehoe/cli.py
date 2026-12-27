@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import logging
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -67,7 +69,14 @@ def cmd_check(args: argparse.Namespace) -> int:
         for problem in problems:
             print(f"ERROR: {problem}", file=sys.stderr)
         return 1
-    print("The configuration is valid.")
+    for note in cfg.notes:  # a value that oeHoe does not use as it is written: it runs, and says what it uses
+        print(f"NOTE: {note}")
+    if cfg.notes:
+        many = len(cfg.notes) != 1
+        print(f"The configuration can be used, but {len(cfg.notes)} setting{'s are' if many else ' is'} not used as "
+              f"{'they are' if many else 'it is'} written: see NOTE above.")
+    else:
+        print("The configuration is valid.")
     return 0
 
 
@@ -119,6 +128,16 @@ def _api_endpoints(config: str) -> set[openhop_config.Endpoint]:
     return {openhop_config.endpoint_key(api["host"], api["port"])} - {None}
 
 
+def _own_modem(backup: Path, config: str) -> bool:
+    """Whether the radio in this backup of OpenHop's configuration is one of oeHoe's own modems. False when oeHoe's
+    configuration cannot be read (as with the plugin, which says this on its page)."""
+    try:
+        block = openhop_radios_block(load_config(config))
+    except (ConfigError, OSError, ValueError):
+        return False
+    return openhop_config.backup_points_at_oehoe(backup, block)
+
+
 def cmd_restore_openhop_config(args: argparse.Namespace) -> int:
     backup_dir = Path(args.backup_dir)
     source = Path(args.backup) if args.backup else openhop_config.first_backup(backup_dir)
@@ -127,22 +146,68 @@ def cmd_restore_openhop_config(args: argparse.Namespace) -> int:
         return 1
     if args.full:
         openhop_config.restore(source, Path(args.openhop_config))
+        openhop_config.write_original(backup_dir, source, restored=True)
         print(f"OpenHop configuration fully restored from {source}")
     else:
         saved = openhop_config.restore_managed_keys(source, Path(args.openhop_config), backup_dir,
                                                     sensor_endpoints=_api_endpoints(args.config))
-        print(f"OpenHop radio settings ({', '.join(openhop_config.MANAGED_KEYS)}, and the GPS source) restored from {source}; the previous state is in {saved}")
-    print("Restart OpenHop to load them: sudo systemctl restart openhop-repeater")
+        if saved is None:
+            print(f"OpenHop's radio settings already are as in {source}; nothing written")
+        else:
+            print(f"OpenHop radio settings ({', '.join(openhop_config.MANAGED_KEYS)}, and the GPS source) restored from {source}; the previous state is in {saved}")
+    if _own_modem(source, args.config):
+        print("Note: the radio OpenHop had before oeHoe was the TCP modem of oeHoe itself (the choice in OpenHop's setup "
+              "wizard), so OpenHop has no working radio now. Choose another radio in OpenHop (Configuration, Radio Hardware).")
+    if args.full or saved is not None:
+        print("Restart OpenHop to load them: sudo systemctl restart openhop-repeater")
     return 0
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The API of oeHoe never sends a request on; a program that does so at its address gets no second request."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def cmd_status(args: argparse.Namespace) -> int:
-    url = f"http://{args.host}:{args.port}/api/status"
+    api, login, note = {"host": "127.0.0.1", "port": 5065}, "", ""
     try:
-        with urllib.request.urlopen(url, timeout=5) as resp:  # nosec B310 - localhost only
+        cfg = load_config(args.config)
+    except (ConfigError, OSError, ValueError) as exc:  # the plugin has no such file, and not everyone may read it
+        note = f" The configuration was not used: {exc}{'; try it with sudo' if isinstance(exc, PermissionError) else ''}."
+    else:
+        api = openhop_sensor_endpoint(cfg)
+        if cfg.api.username or cfg.api.password:
+            login = f"{cfg.api.username}:{cfg.api.password}"
+        if not cfg.api.enabled:
+            note = f" The API is switched off in {args.config} (api, enabled)."
+    host, port = args.host or api["host"], args.port or api["port"]
+    url = f"http://{f'[{host}]' if ':' in host else host}:{port}/api/status"
+    request = urllib.request.Request(url)
+    # The password goes to the API it belongs to and to nothing else: no other address, no proxy, and no address that
+    # an answer sends the request on to.
+    own = openhop_config.endpoint_key(host, port) == openhop_config.endpoint_key(api["host"], api["port"])
+    if login and own:
+        request.add_header("Authorization", f"Basic {base64.b64encode(login.encode()).decode()}")
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    try:
+        with direct.open(request, timeout=5) as resp:  # nosec B310 - http only
             data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:  # something answers, so not "No answer"
+        if exc.code != 401:
+            said = f"gives an error: {exc.code} {exc.reason}"
+        elif login and own:
+            said = (f"does not take the user name and password in {args.config} (under api). Did they change? "
+                    "Then restart oeHoe first.")
+        elif login:
+            said = f"asks for a user name and password. Those in {args.config} are only sent to the API of that configuration."
+        else:
+            said = f"asks for a user name and password (under api in oeHoe's configuration).{note}"
+        print(f"The API at {url} {said}", file=sys.stderr)
+        return 1
     except OSError as exc:
-        print(f"No answer from {url}: {exc}", file=sys.stderr)
+        print(f"No answer from {url}: {exc}.{note}", file=sys.stderr)
         return 1
     print(json.dumps(data, indent=2, ensure_ascii=False))
     return 0
@@ -185,8 +250,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_restore_openhop_config)
 
     p = sub.add_parser("status", help="state of the running service")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=5065)
+    add_config(p)
+    p.add_argument("--host", help="host of the API (default: that of the configuration, or 127.0.0.1)")
+    p.add_argument("--port", type=int, help="port of the API (default: that of the configuration, or 5065)")
     p.set_defaults(func=cmd_status)
     return parser
 
@@ -197,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(args.log_level)
     try:
         return args.func(args)
-    except (ConfigError, FileNotFoundError, ValueError) as exc:
+    except (ConfigError, OSError, ValueError) as exc:  # a file that is missing or may not be written, too
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

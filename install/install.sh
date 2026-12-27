@@ -5,8 +5,9 @@
 #
 # Install OpenHop itself first, the OpenHop way
 # (github.com/openhop-dev/openhop_repeater, "sudo bash manage.sh install").
-# This script does not touch any OpenHop file. It only writes the radios
-# block in /etc/openhop_repeater/config.yaml, after making a backup.
+# This script does not touch any OpenHop file but /etc/openhop_repeater/config.yaml.
+# There it writes, after making a backup, only the radio part, oeHoe's own sensors
+# and, on a board with a GPS, the GPS source.
 #
 # Usage (from an unpacked copy of this repository on the Pi):
 #   sudo ./install/install.sh [--board sensecap_m1] [options]
@@ -29,6 +30,7 @@ SVC_USER=oehoe
 UNIT=/etc/systemd/system/oehoe-radio.service
 OPENHOP_DIR=/opt/openhop_repeater
 OPENHOP_CONFIG=/etc/openhop_repeater/config.yaml
+REBOOT_STAMP=/run/oehoe-reboot  # there from a change that needs a reboot until that reboot (oehoe/plugin/setup.py)
 
 BOARD=sensecap_m1
 APPLY_OPENHOP=1
@@ -76,9 +78,15 @@ if [[ -f /etc/os-release ]]; then
 fi
 # Another program must not drive the concentrator: no lora_pkt_fwd other than oeHoe's own.
 for pid in $(pgrep -x lora_pkt_fwd 2>/dev/null); do
-    if [[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" != "$PREFIX/bin/lora_pkt_fwd" ]]; then
-        fail "another lora_pkt_fwd is running on this Pi (pid $pid). Use a clean Raspberry Pi OS installation with the official OpenHop; oeHoe drives the concentrator itself."
-    fi
+    exe="$(readlink "/proc/$pid/exe" 2>/dev/null)" || continue  # it has stopped meanwhile
+    exe="${exe% (deleted)}"  # still running from before an update that replaced the file
+    case "$exe" in
+        "$PREFIX/bin/lora_pkt_fwd") ;;
+        */plugins/oehoe/*)
+            fail "oeHoe already runs on this Pi as a plugin of OpenHop, and the plugin and the service cannot run together. In OpenHop, open Plugins and choose Disable at oeHoe. Then run this script again." ;;
+        *)
+            fail "another lora_pkt_fwd is running on this Pi (pid $pid, $exe). Use a clean Raspberry Pi OS installation with the official OpenHop; oeHoe drives the concentrator itself." ;;
+    esac
 done
 if [[ ! -d "$OPENHOP_DIR" ]] || ! systemctl cat openhop-repeater.service >/dev/null 2>&1; then
     fail "the official OpenHop was not found. Install it first:
@@ -132,7 +140,7 @@ if [[ ! -f "$ETC/config.yaml" ]]; then
         chown root:"$SVC_USER" "$ETC/config.yaml"
         chmod 0640 "$ETC/config.yaml"
     fi
-    warn "edit the channel plan in $ETC/config.yaml before starting the service, then run 'oehoe-radio check'"
+    warn "edit the channel plan in $ETC/config.yaml before starting the service, then run: sudo $PREFIX/venv/bin/oehoe-radio check"
 else
     info "$ETC/config.yaml already exists; not overwritten"
 fi
@@ -147,83 +155,56 @@ BOOT_CONFIG=/boot/firmware/config.txt
 CMDLINE=/boot/firmware/cmdline.txt
 [[ -f "$CMDLINE" ]] || CMDLINE=/boot/cmdline.txt
 
-# Put "key=value" in config.txt, before the first [section], so it applies to every model.
-boot_set() {
-    local key="$1" value="$2" comment="$3"
-    if grep -q "^${key}=${value}\$" "$BOOT_CONFIG"; then
-        return 0
-    fi
-    if [[ $DRY_RUN -eq 1 ]]; then
-        echo "+ $BOOT_CONFIG: ${key}=${value}"
-        REBOOT_REQUIRED=1
-        return 0
-    fi
-    if grep -q "^${key}=" "$BOOT_CONFIG"; then
-        sed -i "s|^${key}=.*|${key}=${value}|" "$BOOT_CONFIG"
-    elif grep -q '^\[' "$BOOT_CONFIG"; then
-        sed -i "0,/^\[/{s|^\[|# ${comment}\n${key}=${value}\n\n[|}" "$BOOT_CONFIG"
-    else
-        printf '\n# %s\n%s=%s\n' "$comment" "$key" "$value" >> "$BOOT_CONFIG"
-    fi
-    REBOOT_REQUIRED=1
-}
-
-# Settings for one family of models only, such as core_freq_min=500 for a Pi 4: in a
-# [section] at the end of config.txt. The same code as the plugin's setup
-# (MODEL_BOOT_SETTINGS in oehoe/plugin/setup.py); an older line of oeHoe for every
-# model moves into that section.
-boot_set_for_models() {
-    local rc=0
-    python3 -I - "$SRC" "$BOOT_CONFIG" "$DRY_RUN" <<'PY' || rc=$?
+# What the board needs in config.txt and cmdline.txt, with the code of the plugin's setup (oehoe/plugin/setup.py):
+# SPI and I2C, a fixed core clock on a Pi 4 (in a [section], as a Pi 3 keeps its own) and, on a board with a GPS, the
+# UART without a serial console on it. That code keeps one copy of each file as it was before oeHoe in $BACKUPS, and
+# puts a new file on the card before it takes the place of the old one: a power cut or a full card leaves a whole file.
+boot_files() {
+    local rc=0 python="$PREFIX/venv/bin/python"
+    [[ -x "$python" ]] || python=python3  # a dry run on a Pi without oeHoe
+    "$python" -I - "$SRC" "$ETC/config.yaml" "$BOARD" "$BOOT_CONFIG" "$CMDLINE" "$BACKUPS" \
+        "$REBOOT_STAMP" "$DRY_RUN" <<'PY' || rc=$?
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from oehoe.plugin.setup import MODEL_BOOT_SETTINGS, boot_set_for_model, replace_file, set_in_section
-config, dry_run = Path(sys.argv[2]), sys.argv[3] == "1"
-text = config.read_text(encoding="utf-8")
-changed_any = False
-for section, key, value, comment in MODEL_BOOT_SETTINGS:
-    already = set_in_section(text, section, key, value)
-    text, changed = boot_set_for_model(text, section, key, value, comment)
-    if changed:
-        changed_any = True
-        if already:
-            print(f"- {config}: oeHoe's old {key}={value} for every model (under [{section}] it was already set)")
-        else:
-            print(f"+ {config}: {key}={value} under [{section}] (only for those models)")
-if changed_any and not dry_run:
-    replace_file(config, text)  # next to the file, then renamed over it: a full disk leaves it whole
-sys.exit(10 if changed_any else 0)
+try:
+    import yaml
+except ImportError:  # only in a dry run: the environment of oeHoe has it
+    sys.exit("The Python of this Pi lacks PyYAML (sudo apt install python3-yaml).")
+from oehoe.plugin.setup import service_boot_files
+settings, board, config, cmdline, backups, stamp, dry_run = sys.argv[2:]
+sys.exit(service_boot_files(Path(settings), board, Path(config), Path(cmdline), Path(backups), Path(stamp),
+                            dry_run=dry_run == "1"))
 PY
     case $rc in
         0) ;;
         10) REBOOT_REQUIRED=1 ;;
-        *) warn "could not put the settings for one family of models in $BOOT_CONFIG" ;;
+        *) if [[ $DRY_RUN -eq 1 ]]; then
+               warn "this dry run cannot say what would change in $BOOT_CONFIG (see above)"
+           else
+               fail "the boot settings are not complete (see above). OpenHop was not touched and runs as before. Solve it and run this script again."
+           fi ;;
     esac
 }
 
 if [[ $TUNE_SYSTEM -eq 1 ]]; then
     info "System settings for SPI, I2C, watchdog and journald"
     if [[ -f "$BOOT_CONFIG" ]]; then
-        # One copy of config.txt as it was before oeHoe; up to 0.17.2 it was named .voor-oehoe.
-        if [[ $DRY_RUN -eq 0 && ! -f "$BACKUPS/config.txt.before-oehoe" && ! -f "$BACKUPS/config.txt.voor-oehoe" ]]; then
-            cp "$BOOT_CONFIG" "$BACKUPS/config.txt.before-oehoe"
-        fi
-        boot_set dtparam=spi on "oehoe: SPI for the concentrator"
-        boot_set dtparam=i2c_arm on "oehoe: I2C for the concentrator temperature sensor"
-        boot_set gpu_mem 16 "oehoe: minimal GPU memory, the Pi runs headless"
-        boot_set_for_models
+        boot_files
     else
         warn "no config.txt found; enable SPI and I2C yourself"
     fi
     # spidev.bufsiz is no longer needed: every SPI message of the HAL fits the
     # default buffer of 4096 bytes.
+    # polling_limit_us of spi_bcm2835 stays at the default of the kernel: with the 250 that oeHoe set up to
+    # 0.17.5, reads of 96 bytes and more could come back with the bytes of an earlier read (see oehoe-tune.sh).
+    if [[ -f /etc/modprobe.d/oehoe-spi-bcm2835.conf ]]; then
+        run rm -f /etc/modprobe.d/oehoe-spi-bcm2835.conf
+    fi
     if [[ $DRY_RUN -eq 1 ]]; then
-        echo "+ /etc/modprobe.d/oehoe-spi-bcm2835.conf"
         echo "+ /etc/modules-load.d/oehoe.conf (i2c-dev, bcm2835_wdt)"
         echo "+ /etc/systemd/system.conf.d/oehoe-watchdog.conf, /etc/systemd/journald.conf.d/zz-oehoe.conf"
     else
-        echo "options spi_bcm2835 polling_limit_us=250" > /etc/modprobe.d/oehoe-spi-bcm2835.conf
         printf 'i2c-dev\nbcm2835_wdt\n' > /etc/modules-load.d/oehoe.conf
         install -d /etc/systemd/system.conf.d /etc/systemd/journald.conf.d
         install -m 0644 "$SRC/install/system/oehoe-watchdog.conf" /etc/systemd/system.conf.d/oehoe-watchdog.conf
@@ -241,6 +222,11 @@ run install -m 0644 "$SRC/install/oehoe-radio.service" "$UNIT"
 run systemctl daemon-reload
 run systemctl enable oehoe-radio.service
 
+# Set by an earlier run of this script, or by the plugin, and the Pi was not rebooted since.
+if [[ -e "$REBOOT_STAMP" ]]; then
+    REBOOT_REQUIRED=1
+fi
+
 CONFIG_OK=1
 if [[ $DRY_RUN -eq 0 ]]; then
     if ! "$PREFIX/venv/bin/oehoe-radio" check --config "$ETC/config.yaml"; then
@@ -251,20 +237,38 @@ fi
 
 if [[ $APPLY_OPENHOP -eq 1 && $CONFIG_OK -eq 1 ]]; then
     info "Writing the radio settings into the OpenHop configuration (with a backup, only when something changes)"
+    if [[ $DRY_RUN -eq 0 ]]; then
+        # Whatever happens from here on, also when you stop this script: OpenHop runs again when it ends.
+        trap 'systemctl start openhop-repeater.service || true' EXIT
+    fi
     run systemctl stop openhop-repeater.service
-    run "$PREFIX/venv/bin/oehoe-radio" apply-openhop-config --config "$ETC/config.yaml" \
-        --openhop-config "$OPENHOP_CONFIG" --backup-dir "$BACKUPS"
+    if ! run "$PREFIX/venv/bin/oehoe-radio" apply-openhop-config --config "$ETC/config.yaml" \
+            --openhop-config "$OPENHOP_CONFIG" --backup-dir "$BACKUPS"; then
+        # Nothing was written: OpenHop goes on as it was, and is not left stopped.
+        systemctl start openhop-repeater.service || true
+        fail "the radio settings could not be written into $OPENHOP_CONFIG (see above); it is as it was, and OpenHop runs again. oehoe-radio is installed but not started. Solve it and run this script again."
+    fi
 fi
 
-if [[ $REBOOT_REQUIRED -eq 1 ]]; then
+if [[ $CONFIG_OK -eq 0 ]]; then
+    info "Installed, but oehoe-radio was not (re)started: the channel plan is not valid yet (see above)."
+    info "Edit $ETC/config.yaml and run:"
+    info "  sudo $PREFIX/venv/bin/oehoe-radio check && sudo $PREFIX/venv/bin/oehoe-radio apply-openhop-config"
+    if [[ $REBOOT_REQUIRED -eq 1 ]]; then
+        info "  sudo reboot  (the boot settings for SPI and I2C have changed too)"
+    else
+        info "  sudo systemctl restart oehoe-radio openhop-repeater"
+    fi
+elif [[ $REBOOT_REQUIRED -eq 1 ]]; then
+    run systemctl start openhop-repeater.service || true  # its web page need not wait for the reboot
     info "Done. Reboot the Pi (sudo reboot): the boot settings for SPI and I2C have changed."
     info "After the reboot oehoe-radio and OpenHop start by themselves."
-elif [[ $CONFIG_OK -eq 1 ]]; then
-    run systemctl restart oehoe-radio.service
-    run systemctl start openhop-repeater.service
-    info "Done. State: oehoe-radio status, and: journalctl -u oehoe-radio -f"
 else
-    info "Done, but the service was not started. Edit $ETC/config.yaml and run:"
-    info "  sudo $PREFIX/venv/bin/oehoe-radio check && sudo $PREFIX/venv/bin/oehoe-radio apply-openhop-config"
-    info "  sudo systemctl restart oehoe-radio openhop-repeater"
+    RADIO_OK=1
+    run systemctl restart oehoe-radio.service || RADIO_OK=0
+    run systemctl start openhop-repeater.service
+    if [[ $RADIO_OK -eq 0 ]]; then
+        fail "oehoe-radio is installed but does not start. OpenHop runs, without a radio until it does. The reason is at the end of its log: sudo journalctl -u oehoe-radio -n 30 --no-pager. Once that is solved: sudo systemctl restart oehoe-radio"
+    fi
+    info "Done. State: sudo $PREFIX/venv/bin/oehoe-radio status, and the log: sudo journalctl -u oehoe-radio -f"
 fi

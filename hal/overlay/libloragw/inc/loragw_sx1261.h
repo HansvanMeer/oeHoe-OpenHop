@@ -106,8 +106,15 @@ int sx1261_cad_finish(void);          /* oeHoe: GPIO reset + reinit after a CAD 
 bool sx1261_cad_reset_pending(void);  /* oeHoe: a CAD ran and the reset is still to do */
 
 /* LoRa RX (Channel E) - continuous LoRa reception on SX1261 */
-int sx1261_lora_rx_configure(uint32_t freq_hz, uint8_t bw, uint8_t sf, uint8_t cr, bool boosted);
+int sx1261_lora_rx_configure(uint32_t freq_hz, uint8_t bw, uint8_t sf, uint8_t cr, bool boosted, uint16_t preamble);
 int sx1261_lora_rx_start(void);
+/* oeHoe: how its gain control is kept free after a strong signal (register 0x08A3 as ST, bit 0 of 0x08B5); before configure */
+void sx1261_lora_rx_set_agc_fix(bool step_fix, bool lock_fix);
+/* oeHoe: true: it is the second receiver of a channel that another radio receives too, and lets go of a packet when a stronger
+   one comes over it; before configure */
+void sx1261_lora_rx_set_follow(bool follow);
+bool sx1261_lora_rx_comes_in(void); /* oeHoe: with follow: a packet came in at the last look or fetch */
+bool sx1261_lora_rx_look(void);     /* oeHoe: with follow: a look between two fetches; false: a packet ended, fetch it */
 int sx1261_lora_rx_stop(void);
 int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt);
 bool sx1261_lora_rx_active(void);
@@ -127,6 +134,14 @@ int sx1261_lora_rx_restart_light(void);
    again later); -1: SPI error. Used while radio B receives (loragw_sx1250_lora.c), which makes the
    SX1261 degrade after some minutes. */
 int sx1261_lora_rx_restart_if_idle(bool force);
+
+/* oeHoe: the level of a band, measured by an SX1261 without a channel (sx1261_conf.spectrum) */
+#define SX1261_SPECTRUM_STEPS_MAX 512
+#define SX1261_SPECTRUM_SAMPLES   2     /* GetRssiInst per step */
+int sx1261_spectrum_configure(uint32_t freq_hz, uint32_t step_hz, uint16_t steps, bool boosted);
+bool sx1261_spectrum_active(void);
+bool sx1261_spectrum_begin(void);   /* the next step; true: call sx1261_spectrum_end() some ms later */
+void sx1261_spectrum_end(void);
 
 /**
  * @brief Inhibit/allow automatic LoRa RX restart during TX window.

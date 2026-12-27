@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Part of the support for the oeHoe stack.
+id: oehoe_stack_v14a
+name: oeHoe stack (Dual-RF v1.4a + PWR v1.4a, 868 MHz)
+backend: sx126x
+concentrator: two LoRa radios
+
+frequency_range_hz: [868000000, 870000000]
+regions: [EU868]
+default_region: EU868
+
+gpio_chip: /dev/gpiochip0
+spi_speed_hz: 2000000
+receivers:
+  - {id: sx1262_a, channel: A, label: "radio A", spi: /dev/spidev0.0, busy_gpio: 23, dio1_gpio: 25,
+     reset_gpio: 22, tx_path: true}
+  - {id: sx1262_b, channel: B, label: "radio B", spi: /dev/spidev0.1, busy_gpio: 24, dio1_gpio: 5,
+     reset_gpio: 27}
+first_receiver: sx1262_b
+transmitter: sx1262_a
+transmit_default: true
+transmitter_idle: receiver
+spectrum_range_hz: [868000000, 870000000]
+spectrum_note: >-
+  The RF board receives only this band: outside it a level would say little about the air. A filter on the
+  antenna, such as a cavity filter, narrows it further.
+
+tcxo_voltage: 3.0
+tcxo_delay_ms: 5
+dcdc: true
+
+rssi_offsets_db:
+  sx1262_a: -23.6
+  sx1262_b: -23.2
+rssi_offsets_note: "measured with a 50 Ω load on 24-12-2026, right to about 1 dB"
+
+tx_level_switch_dbm: 20
+tx_power_note: "at the SMA; the board measures every packet itself"
+
+extension:
+  module: oehoe.stack.extension
+
+sensors:
+  - {id: power-board, type: extension, label: power board}
+  - {id: rf-board, type: extension, label: RF board}
+  - {id: input-15v, type: extension, label: 15 V input (MeshCore)}
+  - {id: rail-5v-pi, type: extension, label: 5 V Pi (MeshCore)}
+  - {id: rail-5v-rf, type: extension, label: 5 V RF board (MeshCore)}
+  - {id: temp-pi-converter, type: extension, label: Pi 5 V converter (U11) (MeshCore)}
+  - {id: temp-usb-c, type: extension, label: USB-C input (U12) (MeshCore)}
+  - {id: temp-pa, type: extension, label: Transmit amplifier (RT601) (MeshCore)}
+  - {id: temp-clock, type: extension, label: Real-time clock (U13) (MeshCore)}
+  - {id: temp-controller, type: extension, label: Controller (RF board) (MeshCore)}
+
+setup:
+  boot_config: false
+  modules: true
+  tune: false
+  installer: oehoe.stack.installer
+  groups: [spi, gpio, lora-pwr, lora-rf]
+  check:
+    config: ["dtparam=spi=on", "dtparam=i2c_arm=on", "dtoverlay=i2c-rtc,ds3231", "gpio=23,24=ip,pu", "gpio=5,25=ip,pd",
+             "gpio=6,17=ip,pu", "gpio=4=ip,pu", "dtoverlay=pwm,pin=18,func=2", "[pi4] dtparam=audio=off"]
+    services: [lora-pwr, lora-rf]
+    groups: [spi, gpio, lora-pwr, lora-rf]

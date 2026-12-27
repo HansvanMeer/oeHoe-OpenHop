@@ -102,6 +102,22 @@ License: Revised BSD License, see LICENSE.TXT file include in the project
 #define SX1261_LORA_RX_IRQ_MASK         (SX1261_IRQ_RX_DONE | SX1261_IRQ_HEADER_ERR | SX1261_IRQ_CRC_ERR)
 #define SX1261_LORA_RX_DIO1_MASK        SX1261_IRQ_RX_DONE
 
+/* oeHoe: a stronger packet over the one that comes in (sx1261_conf.lora_rx.follow, see sx1261_follow_step()). The IRQs that
+   say that a packet comes in are only in the mask with follow. */
+#define SX1261_FOLLOW_MASK              (SX1261_IRQ_PREAMBLE_DETECTED | SX1261_IRQ_HEADER_VALID)
+#define SX1261_FOLLOW_RISE              8       /* the level rose this much, in steps of 0.5 dB (4 dB) ... */
+#define SX1261_FOLLOW_LAST              2       /* ... at this many looks in a row ... */
+#define SX1261_FOLLOW_BEFORE_MIN        3       /* ... against the median of the looks before: at least and at most this many */
+#define SX1261_FOLLOW_BEFORE_MAX        8
+#define SX1261_FOLLOW_PREAMBLE_MIN      16      /* the shortest and the longest preamble in use, in symbols */
+#define SX1261_FOLLOW_PREAMBLE_MAX      32
+#define SX1261_FOLLOW_BEGAN_MS          25.0    /* the stronger packet began this long before or after the jump at most ... */
+#define SX1261_FOLLOW_LATE_MS           15.0    /* ... and is read this long after its end at most */
+#define SX1261_FOLLOW_MISSES            20      /* this many jumps in a row without the stronger packet ... */
+#define SX1261_FOLLOW_REST_S            600.0   /* ... and for this long it holds on to what it receives */
+#define SX1261_NO_LEVEL                 0xFE    /* GetRssiInst from here on: no level yet (right after SetRx) */
+#define SX1261_SPECTRUM_PAUSE_S         1.0     /* the level of a band: the next try this long after an SPI error */
+
 /* SX126x LoRa sync word registers */
 #define SX1261_REG_LORA_SYNC_WORD_MSB   0x0740
 #define SX1261_REG_LORA_SYNC_WORD_LSB   0x0741
@@ -109,11 +125,17 @@ License: Revised BSD License, see LICENSE.TXT file include in the project
 /* SX126x workaround registers */
 #define SX1261_REG_BW500_WORKAROUND     0x0889  /* BW < 500 kHz optimization (datasheet 15.1) */
 #define SX1261_REG_IQ_POLARITY          0x0736  /* IQ polarity fix (datasheet 15.4) */
+/* oeHoe: bits 6 to 4: the coding rate in the header of the last packet (Semtech, sx126x_get_lora_params_from_header) */
+#define SX1261_REG_HEADER_CR            0x0749
 /* oeHoe: the RX gain lives in register 0x08AC (0x94 power saving,
    0x96 boosted). The register written before, 0x029F, is the retention list. */
 #define SX1261_REG_RX_GAIN              0x08AC
 #define SX1261_RX_GAIN_POWER_SAVING     0x94
 #define SX1261_RX_GAIN_BOOSTED          0x96
+/* oeHoe: not in the datasheet; what they do is at set_agc_fix() in loragw_sx1250_lora.c. */
+#define SX1261_REG_AGC_CFG              0x08A3
+#define SX1261_AGC_CFG_DEFAULT          0x20
+#define SX1261_REG_AGC_LOCK             0x08B5
 
 /* SetDIO3AsTCXOCtrl opcode (not in original sx1261_defs.h enum) */
 #define SX1261_OP_SET_DIO3_AS_TCXO_CTRL 0x97
@@ -128,6 +150,9 @@ static uint8_t sx1261_lora_rx_bw = 0;
 static uint8_t sx1261_lora_rx_sf = 0;
 static uint8_t sx1261_lora_rx_cr = 0;
 static bool sx1261_lora_rx_boosted = true; /* default: boosted LNA for max sensitivity */
+static uint16_t sx1261_lora_rx_preamble = 16; /* oeHoe: symbols the receiver looks for, see sx1261_write_rx_packet_params() */
+static bool sx1261_lora_rx_agc_step_fix = false; /* oeHoe: see sx1261_write_rx_gain() */
+static bool sx1261_lora_rx_agc_lock_fix = false;
 
 /* oeHoe: clock source of the SX1261 (sx1261_conf.tcxo, set before lgw_start).
    false: a crystal or an always-running clock; that is the state the chip is in
@@ -159,9 +184,44 @@ static bool sx1261_image_cal_needed = false;
    Channel E RX resumes immediately after lgw_send completes. */
 static volatile bool sx1261_tx_inhibit_rx = false;
 static double sx1261_last_packet_at = 0; /* oeHoe: CLOCK_MONOTONIC of the last fetched LoRa RX packet */
+/* oeHoe: the chip is in the LoRa RX, so its RxDone is that of a packet of channel E (LBT and the spectral scan run in FSK) */
+static bool sx1261_lora_rx_on = false;
+/* oeHoe: a packet that had just come in when the LoRa RX stopped; the next sx1261_lora_rx_fetch() gives it */
+static struct lgw_pkt_rx_s sx1261_held_packet;
+static bool sx1261_holds_packet = false;
+static uint32_t sx1261_held_packets = 0;
+static uint32_t sx1261_header_errors = 0; /* oeHoe: header errors (IRQ bit 5, without RxDone) since the start */
 /* oeHoe: deferred RX restart flag — set when spectral scan abort finds
    tx_inhibit active. Checked and cleared when tx_inhibit is released. */
 static volatile bool sx1261_deferred_rx_restart = false;
+
+/* oeHoe: the LoRa RX as the second receiver of a channel, see sx1261_follow_step() */
+static struct {
+    bool on;                /* sx1261_conf.lora_rx.follow */
+    bool comes_in;          /* the last look saw a packet that comes in */
+    double preamble_since;  /* CLOCK_MONOTONIC: since when the chip flags its preamble, or its header (0: not) */
+    double header_since;
+    uint8_t level[SX1261_FOLLOW_BEFORE_MAX + SX1261_FOLLOW_LAST]; /* GetRssiInst at the last looks, the oldest first */
+    int levels;
+    double jumped_at;       /* the last jump, until the next packet ended (0: none) */
+    double jump_from, jump_to; /* the level before and after it (dBm) */
+    int misses;             /* jumps in a row without the stronger packet */
+    double rest_until;
+    uint32_t jumps, stronger, holds, lonely; /* since the start: for the DIAG line */
+} sx1261_follow;
+
+/* oeHoe: the level of a band (sx1261_conf.spectrum), see sx1261_spectrum_begin() */
+static struct {
+    bool on;
+    uint32_t freq_hz;       /* the middle of the first step */
+    uint32_t step_hz;
+    uint16_t steps, step;
+    bool ready;             /* the chip is set up for it: not after a CAD or a measurement in FSK */
+    bool measuring;         /* it receives on this step; a TX or a CAD breaks that off, and then the step comes again */
+    double began;           /* CLOCK_MONOTONIC: this sweep of the band */
+    double pause_until;     /* no step before this, after an SPI error */
+    uint8_t level[SX1261_SPECTRUM_SAMPLES * SX1261_SPECTRUM_STEPS_MAX]; /* GetRssiInst (-2 x dBm) */
+} sx1261_spectrum;
 
 /* Last measured LBT RSSI (dBm). Updated in sx1261_lbt_start() after the
    scan period. Readable via sx1261_lbt_get_last_rssi(). */
@@ -170,6 +230,17 @@ static int16_t sx1261_lbt_last_rssi = -128;
 /* -------------------------------------------------------------------------- */
 /* --- PRIVATE FUNCTIONS ---------------------------------------------------- */
 
+static int sx1261_read_rx_packet(struct lgw_pkt_rx_s *pkt_data, uint16_t irq_status);
+static int sx1261_lora_rx_restart(bool quiet);
+
+/* oeHoe: CLOCK_MONOTONIC in seconds. */
+static double sx1261_seconds(void) {
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
 /* oeHoe: LowDataRateOptimize as the datasheet asks it (symbol time
    above 16.38 ms), the same in configure, start and the light restart. */
 static uint8_t sx1261_ldro(uint8_t bw, uint8_t sf) {
@@ -177,24 +248,103 @@ static uint8_t sx1261_ldro(uint8_t bw, uint8_t sf) {
             (bw == BW_250KHZ && sf >= 12)) ? 1 : 0;
 }
 
-/* oeHoe: RX gain of the LoRa RX (channel E) from lora_rx.boosted,
-   the same in configure, start and the light restart. */
-static int sx1261_write_rx_gain(void) {
-    uint8_t buff[3];
+/* oeHoe: read one register. */
+static int sx1261_read_register(uint16_t addr, uint8_t *value) {
+    uint8_t rb[4] = {(uint8_t)(addr >> 8), (uint8_t)addr, 0x00, 0x00};
+    int err = sx1261_reg_r(SX1261_READ_REGISTER, rb, 4);
 
-    buff[0] = (SX1261_REG_RX_GAIN >> 8) & 0xFF;
-    buff[1] = (SX1261_REG_RX_GAIN >> 0) & 0xFF;
-    buff[2] = sx1261_lora_rx_boosted ? SX1261_RX_GAIN_BOOSTED : SX1261_RX_GAIN_POWER_SAVING;
-    return sx1261_reg_w(SX1261_WRITE_REGISTER, buff, 3);
+    *value = rb[3];
+    return err;
+}
+
+/* oeHoe: write a register back as (value AND keep) OR set, and read it again, as change_register() does for channel G.
+   A line with ERROR, which goes to the log of oeHoe, says when that did not work: the first time and then every 100th,
+   because this runs at every start of the RX. Returns whether it was written: a failed read afterwards does not undo that,
+   and may not keep the RX from starting. */
+static int sx1261_change_register(uint16_t addr, uint8_t keep, uint8_t set) {
+    static uint32_t errors = 0;
+    uint8_t was = 0, is = 0;
+    uint8_t buff[3] = {(uint8_t)(addr >> 8), (uint8_t)addr, 0x00};
+    int err = sx1261_read_register(addr, &was), back;
+    uint8_t want = (uint8_t)((was & keep) | set);
+
+    buff[2] = want;
+    if (err == LGW_REG_SUCCESS) err = sx1261_reg_w(SX1261_WRITE_REGISTER, buff, 3);
+    back = err == LGW_REG_SUCCESS ? sx1261_read_register(addr, &is) : err;
+    if (back == LGW_REG_SUCCESS && is == want) return err;
+    errors++;
+    if (errors == 1 || errors % 100 == 0) {
+        const char *times = errors == 1 ? "time" : "times";
+        if (err != LGW_REG_SUCCESS)
+            printf("ERROR: SX1261 (channel E): register 0x%04X could not be set (SPI error; %u %s since the start)\n",
+                   addr, errors, times);
+        else if (back != LGW_REG_SUCCESS)
+            printf("ERROR: SX1261 (channel E): register 0x%04X was set, but could not be read back (SPI error; %u %s "
+                   "since the start)\n", addr, errors, times);
+        else
+            printf("ERROR: SX1261 (channel E): register 0x%04X reads 0x%02X, not 0x%02X (%u %s since the start)\n",
+                   addr, is, want, errors, times);
+    }
+    return err;
+}
+
+/* oeHoe: RX gain of the LoRa RX (channel E) from lora_rx.boosted, and then its gain control kept free after a
+   strong signal (lora_rx.agc_step_fix, lora_rx.agc_lock_fix), the same in configure, start and the light restart.
+   Without its RX gain the RX does not start: it would hear less without any sign of it, and the check in
+   sx1261_lora_rx_fetch() starts it again. A register of its gain control that cannot be set does not keep the RX off:
+   sx1261_change_register() says so in the log (second opinions on 0.18.0). */
+static int sx1261_write_rx_gain(void) {
+    uint8_t buff[3] = {(uint8_t)(SX1261_REG_RX_GAIN >> 8), (uint8_t)SX1261_REG_RX_GAIN,
+                       sx1261_lora_rx_boosted ? SX1261_RX_GAIN_BOOSTED : SX1261_RX_GAIN_POWER_SAVING};
+    int err = sx1261_reg_w(SX1261_WRITE_REGISTER, buff, 3);
+
+    if (err == LGW_REG_SUCCESS && sx1261_lora_rx_agc_step_fix) (void)sx1261_change_register(SX1261_REG_AGC_CFG, 0x01, 0x00);
+    if (err == LGW_REG_SUCCESS && sx1261_lora_rx_agc_lock_fix) (void)sx1261_change_register(SX1261_REG_AGC_LOCK, 0xFF, 0x01);
+    return err;
+}
+
+/* oeHoe: FSK, for the level that LBT, the spectral scan and the CAD measure, with the gain control as the chip starts
+   with it: that is how ST has it for FSK. sx1261_write_rx_gain() sets it for LoRa again. From here on an RxDone is no
+   packet of channel E: without the TX inhibit, sx1261_spectral_scan_abort() has just started the LoRa RX once more. */
+static int sx1261_set_packet_type_fsk(void) {
+    uint8_t type[1] = {0x00};
+    uint8_t agc[3] = {(uint8_t)(SX1261_REG_AGC_CFG >> 8), (uint8_t)SX1261_REG_AGC_CFG, SX1261_AGC_CFG_DEFAULT};
+    int err;
+
+    sx1261_lora_rx_on = false;
+    sx1261_spectrum.ready = sx1261_spectrum.measuring = false;
+    err = sx1261_reg_w(SX1261_SET_PACKET_TYPE, type, 1);
+    if (err == LGW_REG_SUCCESS && sx1261_lora_rx_agc_step_fix) err = sx1261_reg_w(SX1261_WRITE_REGISTER, agc, 3);
+    return err;
+}
+
+/* oeHoe: packet parameters of the LoRa RX (channel E), the same in configure, start and the light
+   restart: the preamble to look for (lora_rx.preamble), explicit header, up to 255 bytes, CRC on,
+   standard IQ. Up to 0.17.5 the light restart looked for a preamble of 8 symbols, configure and start
+   for 16. After the first header error, CAD or TX the receiver was on 8, and then it missed strong packets
+   with a preamble of 16: 14 of 63 on a SenseCAP M1, against 0 of 37 when it looked for 16 (packets with a
+   preamble of 32 came in either way; 24-12-2026). The datasheet asks for the preamble of the sender, or the
+   longest one when it can vary, because the chip starts looking again and again (6.1.1.1). */
+static int sx1261_write_rx_packet_params(void) {
+    uint8_t buff[6];
+
+    buff[0] = (uint8_t)(sx1261_lora_rx_preamble >> 8);
+    buff[1] = (uint8_t)(sx1261_lora_rx_preamble >> 0);
+    buff[2] = 0x00; /* header type: explicit */
+    buff[3] = 0xFF; /* payload length: up to 255 bytes */
+    buff[4] = 0x01; /* CRC on */
+    buff[5] = 0x00; /* standard IQ */
+    return sx1261_reg_w(SX1261_SET_PACKET_PARAMS, buff, 6);
 }
 
 /* oeHoe: IRQ mask of the LoRa RX (channel E, SX1261_LORA_RX_IRQ_MASK),
-   the same in configure, start and the light restart. */
+   the same in configure, start and the light restart. With follow also the IRQs of a packet that comes in. */
 static int sx1261_write_rx_irq_mask(void) {
     uint8_t buff[8];
+    uint16_t mask = SX1261_LORA_RX_IRQ_MASK | (sx1261_follow.on ? SX1261_FOLLOW_MASK : 0);
 
-    buff[0] = (SX1261_LORA_RX_IRQ_MASK >> 8) & 0xFF;   /* IrqMask */
-    buff[1] = (SX1261_LORA_RX_IRQ_MASK >> 0) & 0xFF;
+    buff[0] = (mask >> 8) & 0xFF;                      /* IrqMask */
+    buff[1] = (mask >> 0) & 0xFF;
     buff[2] = (SX1261_LORA_RX_DIO1_MASK >> 8) & 0xFF;  /* DIO1 */
     buff[3] = (SX1261_LORA_RX_DIO1_MASK >> 0) & 0xFF;
     buff[4] = 0x00; buff[5] = 0x00;                     /* DIO2: none */
@@ -217,6 +367,202 @@ static void sx1261_tcxo_on(void) {
     buff[3] = (uint8_t)((tcxo_timeout >> 0) & 0xFF);
     sx1261_reg_w(SX1261_OP_SET_DIO3_AS_TCXO_CTRL, buff, 4);
     wait_ms(2); /* TCXO settle (was 5ms, datasheet <1ms) */
+}
+
+/* -------------------------------------------------------------------------- */
+/* --- oeHoe: A STRONGER PACKET OVER THE ONE THAT COMES IN ------------------- */
+
+/* The SX1261 holds on to the packet it receives, also when a stronger one comes over it: at the end the first has a CRC
+   error, and the second was never seen. As the second receiver of a channel that radio B receives too (sx1261_conf.lora_rx.follow)
+   it lets go of the first one instead and starts to receive again, in time for the preamble of the stronger one. Radio B holds on
+   to the first, should that one come through after all. So together they have more of the packets that are on the air at the
+   same time. While a packet comes in the level is read every 5 to 6 ms, by the fetch and by lora_pkt_fwd between two fetches. */
+
+/* Another reception: what was seen of the last one says nothing about it. */
+static void sx1261_follow_forget(void) {
+    sx1261_follow.comes_in = false;
+    sx1261_follow.preamble_since = sx1261_follow.header_since = 0;
+    sx1261_follow.levels = 0;
+}
+
+/* Something else takes the chip (a TX, a CAD): whether the last jump gave the stronger packet stays unknown. */
+static void sx1261_follow_break(void) {
+    sx1261_follow_forget();
+    if (sx1261_follow.jumped_at != 0) {
+        sx1261_follow.jumped_at = 0;
+        if (sx1261_follow.misses > 0) sx1261_follow.misses--;
+    }
+}
+
+/* SetRx: continuous reception. From here on an RxDone is a packet of channel E. */
+static int sx1261_lora_rx_receive(void) {
+    uint8_t buff[3] = {0xFF, 0xFF, 0xFF};
+    int err = sx1261_reg_w(SX1261_SET_RX, buff, 3);
+
+    if (err == LGW_REG_SUCCESS) {
+        sx1261_lora_rx_on = true;
+        sx1261_follow_forget();
+    }
+    return err;
+}
+
+static double sx1261_lora_rx_symbol_ms(void) {
+    return (double)(1 << sx1261_lora_rx_sf) / (62.5 * (1 << (sx1261_lora_rx_bw - BW_62K5HZ)));
+}
+
+/* The time on the air of a packet with the settings of the LoRa RX (ms). */
+static double sx1261_lora_rx_airtime_ms(uint8_t cr, uint16_t preamble, uint8_t size) {
+    return lora_packet_time_on_air(sx1261_lora_rx_bw, sx1261_lora_rx_sf, cr, preamble, false, false, size, NULL, NULL, NULL) / 1000.0;
+}
+
+/* The longest a packet can take (ms). */
+static double sx1261_lora_rx_longest_ms(void) {
+    uint16_t preamble = sx1261_lora_rx_preamble > SX1261_FOLLOW_PREAMBLE_MAX ? sx1261_lora_rx_preamble : SX1261_FOLLOW_PREAMBLE_MAX;
+
+    return sx1261_lora_rx_airtime_ms(CR_LORA_4_8, preamble, 255);
+}
+
+/* The coding rate that the sender of the last packet used (1 to 4 for 4/5 to 4/8), from its header; when the chip does not say,
+   that of the settings. */
+static uint8_t sx1261_header_cr(void) {
+    uint8_t value = 0, cr;
+
+    if (sx1261_read_register(SX1261_REG_HEADER_CR, &value) != LGW_REG_SUCCESS) return sx1261_lora_rx_cr;
+    cr = (value >> 4) & 0x07;
+    return cr >= 1 && cr <= 4 ? cr : sx1261_lora_rx_cr;
+}
+
+/* Whether a packet comes in: its header came, or its preamble did and the header can still follow. The chip also flags a
+   preamble on noise, and a flag stays: when nothing followed it is cleared, so that the next preamble is seen. */
+static bool sx1261_follow_comes_in(uint16_t irq_status, double now) {
+    uint8_t buff[2] = {(SX1261_FOLLOW_MASK >> 8) & 0xFF, (SX1261_FOLLOW_MASK >> 0) & 0xFF};
+    double *since, longest_ms;
+
+    if (irq_status & SX1261_IRQ_HEADER_VALID) {
+        since = &sx1261_follow.header_since;
+        longest_ms = sx1261_lora_rx_longest_ms();
+    } else if (irq_status & SX1261_IRQ_PREAMBLE_DETECTED) {
+        uint16_t preamble = sx1261_lora_rx_preamble > SX1261_FOLLOW_PREAMBLE_MAX ? sx1261_lora_rx_preamble : SX1261_FOLLOW_PREAMBLE_MAX;
+        since = &sx1261_follow.preamble_since;
+        longest_ms = (preamble + 4.25 + 8 + 4) * sx1261_lora_rx_symbol_ms(); /* the sync word, the header, and 4 to spare */
+    } else {
+        return false;
+    }
+    if (*since == 0) *since = now;
+    if ((now - *since) * 1000.0 <= longest_ms) return true;
+    sx1261_reg_w(SX1261_CLR_IRQ_STATUS, buff, 2);
+    sx1261_follow.lonely++;
+    return false;
+}
+
+/* The first packet after a jump ended (header_error: only its header came, and that was broken). It is the stronger one when it
+   began at the jump, also when it has an error; a packet that began later is another transmission. When it began follows
+   from its end and its time on the air, counted with the preamble of the settings, while the sender may use a shorter or a longer one. */
+static void sx1261_follow_judge(bool header_error, bool crc_ok, uint8_t cr, uint8_t size) {
+    double symbol_ms = sx1261_lora_rx_symbol_ms(), after_ms, began_ms, early_ms, late_ms;
+    int preamble = sx1261_lora_rx_preamble;
+    bool stronger;
+
+    if (sx1261_follow.jumped_at == 0) return;
+    after_ms = (sx1261_seconds() - sx1261_follow.jumped_at) * 1000.0;
+    sx1261_follow.jumped_at = 0;
+    if (after_ms > sx1261_lora_rx_longest_ms() + SX1261_FOLLOW_LATE_MS) return;
+    began_ms = after_ms - (header_error ? (preamble + 4.25 + 8) * symbol_ms : sx1261_lora_rx_airtime_ms(cr, preamble, size));
+    early_ms = (preamble > SX1261_FOLLOW_PREAMBLE_MIN ? preamble - SX1261_FOLLOW_PREAMBLE_MIN : 0) * symbol_ms + SX1261_FOLLOW_BEGAN_MS;
+    late_ms = (preamble < SX1261_FOLLOW_PREAMBLE_MAX ? SX1261_FOLLOW_PREAMBLE_MAX - preamble : 0) * symbol_ms + SX1261_FOLLOW_BEGAN_MS
+            + SX1261_FOLLOW_LATE_MS;
+    stronger = began_ms >= -early_ms && began_ms <= late_ms;
+    if (stronger) {
+        sx1261_follow.misses = 0;
+        if (crc_ok) sx1261_follow.stronger++;
+    }
+    printf("SX1261-FOLLOW: from=%.1f to=%.1f then=%s began_ms=%.0f stronger=%d jumps=%u\n", sx1261_follow.jump_from,
+           sx1261_follow.jump_to, header_error ? "header-error" : crc_ok ? "packet" : "crc-error", began_ms, stronger,
+           sx1261_follow.jumps);
+}
+
+/* Let go of the packet that comes in, and receive again. */
+static void sx1261_follow_jump(double now) {
+    uint8_t buff[3] = {(uint8_t)SX1261_STDBY_XOSC, 0x00, 0x00};
+    uint16_t irq_status = 0;
+    bool known;
+
+    if (sx1261_reg_w(SX1261_SET_STANDBY, buff, 1) != LGW_REG_SUCCESS) return; /* it still receives */
+    buff[0] = 0x00;
+    known = sx1261_reg_r(SX1261_GET_IRQ_STATUS, buff, 3) == LGW_REG_SUCCESS;
+    if (known) irq_status = (uint16_t)((buff[1] << 8) | buff[2]);
+    if (irq_status & SX1261_IRQ_RX_DONE) {
+        /* the first one ended after all, since the look: the next fetch gives it (reading it clears the flags) */
+        if (sx1261_read_rx_packet(&sx1261_held_packet, irq_status) == 1) {
+            sx1261_holds_packet = true;
+            sx1261_held_packets++;
+        }
+    } else if (known) { /* else the flags stay: with them the next fetch finds a packet that did end */
+        if (irq_status & SX1261_IRQ_HEADER_ERR) { /* as in sx1261_lora_rx_fetch() */
+            sx1261_header_errors++;
+            sx1261_follow_judge(true, false, 0, 0);
+        }
+        buff[0] = (SX1261_IRQ_ALL >> 8) & 0xFF;
+        buff[1] = (SX1261_IRQ_ALL >> 0) & 0xFF;
+        sx1261_reg_w(SX1261_CLR_IRQ_STATUS, buff, 2);
+    }
+    /* the settings of its gain control belong before every reception (see sx1261_write_rx_gain()); the rest stays in standby */
+    if (sx1261_lora_rx_agc_step_fix || sx1261_lora_rx_agc_lock_fix) (void)sx1261_write_rx_gain();
+    /* after an SPI error at once the light restart; when that fails too, the check in sx1261_lora_rx_fetch() tries again */
+    if (sx1261_lora_rx_receive() != LGW_REG_SUCCESS && sx1261_lora_rx_restart(true) != LGW_REG_SUCCESS) return;
+    if (!known || (irq_status & SX1261_LORA_RX_IRQ_MASK)) return; /* nothing was let go of, or nobody knows */
+    sx1261_follow.jumped_at = now;
+    sx1261_follow.jumps++;
+    sx1261_follow.misses++; /* until the stronger packet came in: sx1261_follow_judge() */
+}
+
+/* One look, with the flags just read (none of a reception that ended): the level of the packet that comes in, and a jump when
+   it rose. When jump after jump gives no stronger packet, something else makes the level rise: then it holds on for a while. */
+static void sx1261_follow_step(uint16_t irq_status) {
+    double now = sx1261_seconds();
+    uint8_t buff[2] = {0x00, 0x00}, before[SX1261_FOLLOW_BEFORE_MAX], *level = sx1261_follow.level;
+    int i, j, n, weakest = 0;
+    double from, to;
+
+    sx1261_follow.comes_in = sx1261_follow_comes_in(irq_status, now);
+    if (!sx1261_follow.comes_in) {
+        sx1261_follow_forget();
+        return;
+    }
+    if (sx1261_reg_r(SX1261_GET_RSSI_INST, buff, 2) != LGW_REG_SUCCESS || buff[1] >= SX1261_NO_LEVEL) return;
+    if (sx1261_follow.levels == (int)ARRAY_SIZE(sx1261_follow.level)) {
+        memmove(level, level + 1, --sx1261_follow.levels);
+    }
+    level[sx1261_follow.levels++] = buff[1];
+    n = sx1261_follow.levels - SX1261_FOLLOW_LAST;
+    if (n < SX1261_FOLLOW_BEFORE_MIN) return;
+    for (i = 0; i < n; i++) { /* the levels before the last looks, in order: for their median */
+        for (j = i; j > 0 && before[j - 1] > level[i]; j--) before[j] = before[j - 1];
+        before[j] = level[i];
+    }
+    for (i = n; i < sx1261_follow.levels; i++) {
+        if (level[i] > weakest) weakest = level[i]; /* -2 x dBm: the largest is the weakest */
+    }
+    if (before[(n - 1) / 2] + before[n / 2] - 2 * weakest < 2 * SX1261_FOLLOW_RISE) return;
+    from = -(before[(n - 1) / 2] + before[n / 2]) / 4.0;
+    to = -weakest / 2.0;
+    sx1261_follow.levels = 0; /* the next rise counts from the level of now */
+    if (sx1261_follow.misses >= SX1261_FOLLOW_MISSES) {
+        sx1261_follow.misses = 0;
+        sx1261_follow.rest_until = now + SX1261_FOLLOW_REST_S;
+        printf("WARNING: SX1261 LoRa RX (mirror): let go of a packet %d times in a row without a stronger one after it: something "
+               "else makes the level rise, so for %.0f minutes it holds on to what it receives\n", SX1261_FOLLOW_MISSES,
+               SX1261_FOLLOW_REST_S / 60.0);
+    }
+    if (now < sx1261_follow.rest_until) {
+        sx1261_follow.holds++;
+        return;
+    }
+    sx1261_follow_jump(now);
+    if (sx1261_follow.jumped_at == now) {
+        sx1261_follow.jump_from = from;
+        sx1261_follow.jump_to = to;
+    }
 }
 
 /* oeHoe: clock source, from sx1261_conf.tcxo; call before lgw_start(). */
@@ -548,6 +894,8 @@ int sx1261_setup(void) {
     int err;
     uint8_t buff[32];
 
+    sx1261_spectrum.ready = sx1261_spectrum.measuring = false; /* oeHoe */
+
     /* Set Radio in Standby mode */
     buff[0] = (uint8_t)SX1261_STDBY_RC;
     err = sx1261_reg_w(SX1261_SET_STANDBY, buff, 1);
@@ -631,9 +979,8 @@ int sx1261_set_rx_params(uint32_t freq_hz, uint8_t bandwidth) {
     err = sx1261_reg_w(SX1261_WRITE_REGISTER, buff, 3);
     CHECK_ERR(err);
 
-    /* Set PacketType */
-    buff[0] = 0x00; /* FSK */
-    err = sx1261_reg_w(SX1261_SET_PACKET_TYPE, buff, 1);
+    /* Set PacketType (oeHoe: and the gain control for FSK) */
+    err = sx1261_set_packet_type_fsk();
     CHECK_ERR(err);
 
     /* Set GFSK bandwidth - the GFSK RX BW is set to ~2x the LoRa BW
@@ -1061,13 +1408,8 @@ static int sx1261_lora_rx_restart(bool quiet) {
     err = sx1261_reg_w(SX1261_SET_MODULATION_PARAMS, buff, 4);
     if (err != LGW_REG_SUCCESS) goto cleanup;
 
-    /* Step 5: Set packet params */
-    buff[0] = 0x00; buff[1] = 0x08; /* PreambleLength = 8 */
-    buff[2] = 0x00;                 /* HeaderType: explicit */
-    buff[3] = 0xFF;                 /* PayloadLength: max */
-    buff[4] = 0x01;                 /* CRC on */
-    buff[5] = 0x00;                 /* Standard IQ */
-    err = sx1261_reg_w(SX1261_SET_PACKET_PARAMS, buff, 6);
+    /* Step 5: Set packet params (oeHoe: as at the first start; the preamble was 8 here) */
+    err = sx1261_write_rx_packet_params();
     if (err != LGW_REG_SUCCESS) goto cleanup;
 
     /* Step 6: Set sync word for LoRa */
@@ -1093,7 +1435,7 @@ static int sx1261_lora_rx_restart(bool quiet) {
         if (err != LGW_REG_SUCCESS) goto cleanup;
     }
 
-    /* Step 8: LNA RX gain (oeHoe: from lora_rx.boosted; was always 0x96) */
+    /* Step 8: LNA RX gain (oeHoe: from lora_rx.boosted; was always 0x96) and its gain control */
     err = sx1261_write_rx_gain();
     if (err != LGW_REG_SUCCESS) goto cleanup;
 
@@ -1119,8 +1461,7 @@ static int sx1261_lora_rx_restart(bool quiet) {
     err = sx1261_com_set_write_mode(LGW_COM_WRITE_MODE_SINGLE);
     if (err != LGW_REG_SUCCESS) return err;
 
-    buff[0] = 0xFF; buff[1] = 0xFF; buff[2] = 0xFF; /* continuous */
-    err = sx1261_reg_w(SX1261_SET_RX, buff, 3);
+    err = sx1261_lora_rx_receive();
     if (err != LGW_REG_SUCCESS) return err;
 
     if (!quiet) printf("SX1261: LoRa RX light restart complete\n"); /* oeHoe: no full calibration; the image calibration after a reset is above */
@@ -1133,6 +1474,10 @@ cleanup:
 }
 
 int sx1261_lora_rx_restart_light(void) {
+    /* oeHoe: still in the LoRa RX (a spectral scan that was not running, or sx1261_restart_s): first a packet that is in */
+    if (sx1261_lora_rx_on && !sx1261_tx_inhibit_rx) {
+        sx1261_lora_rx_stop();
+    }
     return sx1261_lora_rx_restart(false);
 }
 
@@ -1242,6 +1587,7 @@ int sx1261_cad_scan(uint32_t freq_hz, uint8_t sf, uint8_t bw, const sx1261_cad_p
     if (sx1261_lora_rx_enabled) {
         sx1261_lora_rx_stop();
     }
+    sx1261_spectrum.ready = sx1261_spectrum.measuring = false; /* oeHoe: the CAD takes the chip */
 
     /* Map BW parameter to SX126x register value */
     switch (bw) {
@@ -1356,9 +1702,8 @@ int sx1261_cad_scan(uint32_t freq_hz, uint8_t sf, uint8_t bw, const sx1261_cad_p
                 goto skip_fsk_rssi;
             }
 
-            /* 4. Set packet type to FSK */
-            buff[0] = 0x00; /* PACKET_TYPE_GFSK */
-            err = sx1261_reg_w(SX1261_SET_PACKET_TYPE, buff, 1);
+            /* 4. Set packet type to FSK (oeHoe: and the gain control for FSK) */
+            err = sx1261_set_packet_type_fsk();
             if (err != LGW_REG_SUCCESS) {
                 printf("WARNING: [CAD] TX noisefloor FSK: SetPacketType failed\n");
                 goto skip_fsk_rssi;
@@ -1692,6 +2037,37 @@ int sx1261_cad_finish(void) {
 /* --- SX1261 LoRa RX (Channel E) FUNCTIONS --------------------------------- */
 /* -------------------------------------------------------------------------- */
 
+/* oeHoe: before sx1261_lora_rx_configure() */
+void sx1261_lora_rx_set_agc_fix(bool step_fix, bool lock_fix) {
+    sx1261_lora_rx_agc_step_fix = step_fix;
+    sx1261_lora_rx_agc_lock_fix = lock_fix;
+}
+
+/* oeHoe: before sx1261_lora_rx_configure() */
+void sx1261_lora_rx_set_follow(bool follow) {
+    memset(&sx1261_follow, 0, sizeof sx1261_follow);
+    sx1261_follow.on = follow;
+}
+
+/* oeHoe: whether a packet came in at the last look: then lora_pkt_fwd looks again before the next fetch */
+bool sx1261_lora_rx_comes_in(void) {
+    return sx1261_follow.comes_in;
+}
+
+/* oeHoe: a look at the packet that comes in, between two fetches; false when it ended: then a fetch reads it. The caller holds
+   mx_concent. */
+bool sx1261_lora_rx_look(void) {
+    uint8_t buff[3] = {0x00, 0x00, 0x00};
+    uint16_t irq_status;
+
+    if (!sx1261_follow.on || !sx1261_lora_rx_on || sx1261_tx_inhibit_rx || sx1261_cad_reset_needed) return true;
+    if (sx1261_reg_r(SX1261_GET_IRQ_STATUS, buff, 3) != LGW_REG_SUCCESS) return true;
+    irq_status = (uint16_t)((buff[1] << 8) | buff[2]);
+    if (irq_status & SX1261_LORA_RX_IRQ_MASK) return false;
+    sx1261_follow_step(irq_status);
+    return !sx1261_holds_packet;
+}
+
 /**
  * @brief Configure SX1261 for continuous LoRa RX reception (Channel E).
  *
@@ -1703,9 +2079,11 @@ int sx1261_cad_finish(void) {
  * @param bw       Bandwidth (BW_62K5HZ=0x03, BW_125KHZ=0x04, etc)
  * @param sf       Spreading factor (7-12)
  * @param cr       Coding rate (1=4/5, 2=4/6, 3=4/7, 4=4/8)
+ * @param boosted  RX gain: boosted or power saving (oeHoe)
+ * @param preamble Preamble to look for, in symbols: at least that of the senders (oeHoe)
  * @return LGW_REG_SUCCESS on success, LGW_REG_ERROR on failure
  */
-int sx1261_lora_rx_configure(uint32_t freq_hz, uint8_t bw, uint8_t sf, uint8_t cr, bool boosted) {
+int sx1261_lora_rx_configure(uint32_t freq_hz, uint8_t bw, uint8_t sf, uint8_t cr, bool boosted, uint16_t preamble) {
     /* oeHoe: first the reset that an earlier CAD still needs */
     if (sx1261_cad_reset_needed) {
         sx1261_cad_finish();
@@ -1754,6 +2132,7 @@ int sx1261_lora_rx_configure(uint32_t freq_hz, uint8_t bw, uint8_t sf, uint8_t c
     sx1261_lora_rx_sf = sf;
     sx1261_lora_rx_cr = cr;
     sx1261_lora_rx_boosted = boosted;
+    sx1261_lora_rx_preamble = (preamble < 6) ? 6 : preamble;
 
     /* --- Step 1: Go to Standby --- */
     buff[0] = (uint8_t)SX1261_STDBY_RC;
@@ -1818,15 +2197,8 @@ int sx1261_lora_rx_configure(uint32_t freq_hz, uint8_t bw, uint8_t sf, uint8_t c
         printf("SX1261: BW<500kHz workaround applied (reg 0x0889 = 0x00)\n");
     }
 
-    /* --- Step 6: Set LoRa Packet Parameters --- */
-    /* PreambleLen=16, Explicit header, MaxPayloadLen=255, CRC on, Standard IQ */
-    buff[0] = 0x00; /* Preamble length MSB */
-    buff[1] = 0x10; /* Preamble length LSB = 16 symbols */
-    buff[2] = 0x00; /* Header type: 0x00 = explicit */
-    buff[3] = 0xFF; /* Max payload length: 255 bytes */
-    buff[4] = 0x01; /* CRC: 0x01 = on */
-    buff[5] = 0x00; /* Invert IQ: 0x00 = standard (no inversion) */
-    err = sx1261_reg_w(SX1261_SET_PACKET_PARAMS, buff, 6);
+    /* --- Step 6: Set LoRa Packet Parameters (oeHoe: the same at every start of the RX) --- */
+    err = sx1261_write_rx_packet_params();
     if (err != LGW_REG_SUCCESS) {
         printf("ERROR: %s: failed to set LoRa packet params\n", __FUNCTION__);
         return LGW_REG_ERROR;
@@ -1896,8 +2268,11 @@ int sx1261_lora_rx_configure(uint32_t freq_hz, uint8_t bw, uint8_t sf, uint8_t c
     /* Mark LoRa RX as enabled (but not yet started) */
     sx1261_lora_rx_enabled = true;
 
-    printf("SX1261: LoRa RX configured - freq=%uHz BW=0x%02X SF%u CR%u LDRO=%u\n",
-           freq_hz, bw, sf, cr, ldo);
+    sx1261_lora_rx_on = false; /* oeHoe: a new start, without a packet of before it */
+    sx1261_holds_packet = false;
+
+    printf("SX1261: LoRa RX configured - freq=%uHz BW=0x%02X SF%u CR%u LDRO=%u preamble=%u\n",
+           freq_hz, bw, sf, cr, ldo, sx1261_lora_rx_preamble);
 
     return LGW_REG_SUCCESS;
 }
@@ -2042,14 +2417,8 @@ int sx1261_lora_rx_start(void) {
             }
         }
 
-        /* Set Packet Params */
-        buff[0] = 0x00; /* Preamble length MSB */
-        buff[1] = 0x10; /* Preamble length LSB = 16 */
-        buff[2] = 0x00; /* Explicit header */
-        buff[3] = 0xFF; /* Max payload 255 */
-        buff[4] = 0x01; /* CRC on */
-        buff[5] = 0x00; /* Standard IQ */
-        err = sx1261_reg_w(SX1261_SET_PACKET_PARAMS, buff, 6);
+        /* Set Packet Params (oeHoe: the same at every start of the RX) */
+        err = sx1261_write_rx_packet_params();
         if (err != LGW_REG_SUCCESS) {
             printf("ERROR: %s: failed to set packet params\n", __FUNCTION__);
             return LGW_REG_ERROR;
@@ -2076,8 +2445,13 @@ int sx1261_lora_rx_start(void) {
         buff[2] = buff[3] | 0x04; /* set bit 2 for standard IQ */
         sx1261_reg_w(SX1261_WRITE_REGISTER, buff, 3);
 
-        /* LNA RX gain (boosted or power-saving, from initial configure; oeHoe) */
-        sx1261_write_rx_gain();
+        /* LNA RX gain (boosted or power-saving, from initial configure; oeHoe). Without it the RX does not start:
+           the check in sx1261_lora_rx_fetch() then starts it again, as for the IRQ mask below. */
+        err = sx1261_write_rx_gain();
+        if (err != LGW_REG_SUCCESS) {
+            printf("ERROR: %s: failed to set the RX gain\n", __FUNCTION__);
+            return LGW_REG_ERROR;
+        }
 
         /* Set IRQ mask (oeHoe: with the header error; without a mask the chip flags nothing, not even
            RxDone, so stop here: the check in sx1261_lora_rx_fetch() then finds the chip out of RX and
@@ -2104,10 +2478,7 @@ int sx1261_lora_rx_start(void) {
     }
 
     /* Enter continuous RX mode (timeout = 0xFFFFFF) */
-    buff[0] = 0xFF;
-    buff[1] = 0xFF;
-    buff[2] = 0xFF;
-    err = sx1261_reg_w(SX1261_SET_RX, buff, 3);
+    err = sx1261_lora_rx_receive();
     if (err != LGW_REG_SUCCESS) {
         printf("ERROR: %s: failed to enter RX mode\n", __FUNCTION__);
         return LGW_REG_ERROR;
@@ -2126,6 +2497,11 @@ int sx1261_lora_rx_start(void) {
  * Does NOT clear the sx1261_lora_rx_enabled flag - the config is preserved
  * so LoRa RX can be restarted after LBT/CAD/spectral scan operations.
  *
+ * oeHoe: a packet that ended since the last fetch is read here and given by the next one. A CAD, LBT and a
+ * restart of the RX clear the flags of the chip or reset it, so up to 0.17.5 they lost such a packet (after a
+ * transmission alone the next fetch still found it; on channel G not, see sx1250_lora_rx_tx_begin()). Only
+ * after the standby: then nothing comes in any more. When that fails, the next stop tries again.
+ *
  * @return LGW_REG_SUCCESS on success, LGW_REG_ERROR on failure
  */
 int sx1261_lora_rx_stop(void) {
@@ -2139,6 +2515,18 @@ int sx1261_lora_rx_stop(void) {
         printf("ERROR: %s: failed to set standby\n", __FUNCTION__);
         return LGW_REG_ERROR;
     }
+
+    if (sx1261_lora_rx_on && !sx1261_holds_packet) {
+        memset(buff, 0, sizeof buff);
+        if (sx1261_reg_r(SX1261_GET_IRQ_STATUS, buff, 3) == LGW_REG_SUCCESS && (buff[2] & SX1261_IRQ_RX_DONE)
+                && sx1261_read_rx_packet(&sx1261_held_packet, (uint16_t)((buff[1] << 8) | buff[2])) == 1) {
+            sx1261_holds_packet = true;
+            sx1261_held_packets++;
+        }
+    }
+    sx1261_lora_rx_on = false;
+    sx1261_follow_break();
+    sx1261_spectrum.ready = sx1261_spectrum.measuring = false;
 
     DEBUG_MSG("SX1261: LoRa RX stopped (standby)\n");
 
@@ -2159,22 +2547,22 @@ int sx1261_lora_rx_stop(void) {
  */
 int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
     int err;
-    uint8_t buff[260]; /* max payload 255 + header bytes */
+    uint8_t buff[3];
     uint16_t irq_status;
-    uint8_t payload_len;
-    uint8_t rx_start_buf_ptr;
-    int8_t snr_pkt;
-    uint8_t rssi_pkt;
-    uint32_t timestamp;
     static uint32_t fetch_count = 0;
     static uint32_t last_nonzero_irq = 0;
     static uint8_t not_rx_checks = 0;  /* oeHoe: checks in a row that found the chip out of RX */
     static uint32_t rx_stalls = 0;     /* oeHoe: how often the LoRa RX had stopped and was restarted */
-    static uint32_t header_errors = 0; /* oeHoe: header errors (IRQ bit 5, without RxDone) since the start */
     int chip_mode = -1;                /* oeHoe: read every 100th call (about once a second); -1: not read */
+    uint16_t comes_in = 0;             /* oeHoe: the flags of a packet that comes in; only with follow */
 
     if (pkt_data == NULL || max_pkt == 0) {
         return 0;
+    }
+    if (sx1261_holds_packet) { /* oeHoe: kept by sx1261_lora_rx_stop() */
+        pkt_data[0] = sx1261_held_packet;
+        sx1261_holds_packet = false;
+        return 1;
     }
 
     fetch_count++;
@@ -2189,6 +2577,10 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
         return -1;
     }
     irq_status = ((uint16_t)buff[1] << 8) | (uint16_t)buff[2];
+    if (sx1261_follow.on) { /* oeHoe: below only what a reception that ended flags */
+        comes_in = irq_status & SX1261_FOLLOW_MASK;
+        irq_status &= (uint16_t)~SX1261_FOLLOW_MASK;
+    }
 
     /* Debug: log every 100th call + any non-zero IRQ */
     if (fetch_count % 100 == 0) {
@@ -2202,18 +2594,32 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
         if (fetch_count % 1000 == 0) {
             /* oeHoe: about every 10 s the error flags of the chip (bit 6: the PLL lost its lock,
                bit 5: the crystal did not start), the RSSI of this moment and the RX gain register,
-               so that the log of a silence shows whether the receiver hears anything at all. */
+               so that the log of a silence shows whether the receiver hears anything at all. And the
+               two registers of its gain control (see sx1261_write_rx_gain()). */
             uint8_t e[3] = {0, 0, 0};
             uint8_t r[2] = {0, 0};
             uint8_t g[4] = {0x08, 0xAC, 0x00, 0x00};
+            uint8_t a[4] = {(uint8_t)(SX1261_REG_AGC_CFG >> 8), (uint8_t)SX1261_REG_AGC_CFG, 0x00, 0x00};
+            uint8_t l[4] = {(uint8_t)(SX1261_REG_AGC_LOCK >> 8), (uint8_t)SX1261_REG_AGC_LOCK, 0x00, 0x00};
             int e_err = sx1261_reg_r(SX1261_GET_DEVICE_ERRORS, e, 3);
             int r_err = sx1261_reg_r(SX1261_GET_RSSI_INST, r, 2);
             int g_err = sx1261_reg_r(SX1261_READ_REGISTER, g, 4);
-            printf("SX1261-DIAG: fetch #%u mode=%d errors=0x%04X%s rssi_inst=%.1f dBm%s rx_gain=0x%02X%s header_errors=%u\n",
+            int a_err = sx1261_reg_r(SX1261_READ_REGISTER, a, 4);
+            int l_err = sx1261_reg_r(SX1261_READ_REGISTER, l, 4);
+            char follow[96] = "";
+            if (sx1261_follow.on) {
+                snprintf(follow, sizeof follow, " jumps=%u stronger=%u holds=%u lonely=%u", sx1261_follow.jumps,
+                         sx1261_follow.stronger, sx1261_follow.holds, sx1261_follow.lonely);
+            }
+            printf("SX1261-DIAG: fetch #%u mode=%d errors=0x%04X%s rssi_inst=%.1f dBm%s rx_gain=0x%02X%s "
+                   "agc_cfg=0x%02X%s agc_lock=0x%02X%s header_errors=%u held=%u%s\n",
                    fetch_count, chip_mode,
                    (unsigned)((e[1] << 8) | e[2]), (e_err == LGW_REG_SUCCESS) ? "" : " (read failed)",
                    -r[1] / 2.0, (r_err == LGW_REG_SUCCESS) ? "" : " (read failed)",
-                   g[3], (g_err == LGW_REG_SUCCESS) ? "" : " (read failed)", header_errors);
+                   g[3], (g_err == LGW_REG_SUCCESS) ? "" : " (read failed)",
+                   a[3], (a_err == LGW_REG_SUCCESS) ? "" : " (read failed)",
+                   l[3], (l_err == LGW_REG_SUCCESS) ? "" : " (read failed)", sx1261_header_errors, sx1261_held_packets,
+                   follow);
         }
     }
     if (irq_status != 0) {
@@ -2238,7 +2644,8 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
         bool cleared;
         const char *rx;
         bool failed;
-        header_errors++;
+        sx1261_header_errors++;
+        sx1261_follow_judge(true, false, 0, 0);
         buff[0] = (SX1261_IRQ_ALL >> 8) & 0xFF;
         buff[1] = (SX1261_IRQ_ALL >> 0) & 0xFF;
         cleared = (sx1261_reg_w(SX1261_CLR_IRQ_STATUS, buff, 2) == LGW_REG_SUCCESS);
@@ -2257,13 +2664,13 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
             recovery_errors++;
             if ((recovery_errors == 1) || (recovery_errors % 100 == 0)) {
                 printf("ERROR: SX1261 LoRa RX: header error (%u %s since the start); %s and %s (recovery failed %u %s)\n",
-                       header_errors, (header_errors == 1) ? "time" : "times",
+                       sx1261_header_errors, (sx1261_header_errors == 1) ? "time" : "times",
                        cleared ? "flags cleared" : "clearing the flags failed", rx,
                        recovery_errors, (recovery_errors == 1) ? "time" : "times");
             }
-        } else if ((header_errors == 1) || (header_errors % 100 == 0)) {
+        } else if ((sx1261_header_errors == 1) || (sx1261_header_errors % 100 == 0)) {
             printf("WARNING: SX1261 LoRa RX: header error (%u %s since the start); flags cleared and %s\n",
-                   header_errors, (header_errors == 1) ? "time" : "times", rx);
+                   sx1261_header_errors, (sx1261_header_errors == 1) ? "time" : "times", rx);
         }
         return 0;
     }
@@ -2310,8 +2717,26 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
                 not_rx_checks = 0;
             }
         }
+        if (sx1261_follow.on && irq_status == 0 && sx1261_lora_rx_on && !sx1261_tx_inhibit_rx && !sx1261_cad_reset_needed) {
+            sx1261_follow_step(comes_in);
+        }
         return 0; /* No packet received */
     }
+
+    return sx1261_read_rx_packet(pkt_data, irq_status);
+}
+
+/* oeHoe: the packet in the buffer of the chip, whose flags read irq_status (with RxDone), was the second half of
+   sx1261_lora_rx_fetch(); then its flags are cleared. The chip keeps the packet until the next one comes in, also in
+   standby. Returns 1, or 0 without a packet. */
+static int sx1261_read_rx_packet(struct lgw_pkt_rx_s *pkt_data, uint16_t irq_status) {
+    int err;
+    uint8_t buff[260]; /* max payload 255 + header bytes */
+    uint8_t payload_len;
+    uint8_t rx_start_buf_ptr;
+    int8_t snr_pkt;
+    uint8_t rssi_pkt;
+    uint32_t timestamp;
 
     /* Get current timestamp from SX1302 counter */
     err = lgw_get_instcnt(&timestamp);
@@ -2369,7 +2794,7 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
     pkt_data[0].modulation = MOD_LORA;
     pkt_data[0].bandwidth = sx1261_lora_rx_bw;
     pkt_data[0].datarate = sx1261_lora_rx_sf;
-    pkt_data[0].coderate = sx1261_lora_rx_cr;
+    pkt_data[0].coderate = sx1261_header_cr(); /* oeHoe: that of the sender; was that of the settings */
     pkt_data[0].rssic = -(int16_t)rssi_pkt / 2;
     pkt_data[0].rssis = pkt_data[0].rssic; /* same for SX1261 */
     pkt_data[0].snr = (float)snr_pkt / 4.0;
@@ -2390,9 +2815,8 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
     memcpy(pkt_data[0].payload, &buff[2], payload_len);
     {
         /* oeHoe: for sx1261_lora_rx_restart_if_idle() */
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        sx1261_last_packet_at = ts.tv_sec + ts.tv_nsec / 1e9;
+        sx1261_last_packet_at = sx1261_seconds();
+        sx1261_follow_judge(false, pkt_data[0].status == STAT_CRC_OK, pkt_data[0].coderate, payload_len);
     }
 
     printf("SX1261: LoRa RX packet received - %u bytes, RSSI=%.1f dBm, SNR=%.1f dB, CRC=%s\n",
@@ -2400,6 +2824,8 @@ int sx1261_lora_rx_fetch(struct lgw_pkt_rx_s *pkt_data, uint8_t max_pkt) {
            (pkt_data[0].status == STAT_CRC_OK) ? "OK" : "BAD");
 
 cleanup:
+    sx1261_follow_forget(); /* oeHoe: its flags go too, and the next packet is another one */
+
     /* Clear all IRQ flags */
     buff[0] = (SX1261_IRQ_ALL >> 8) & 0xFF;
     buff[1] = (SX1261_IRQ_ALL >> 0) & 0xFF;
@@ -2498,18 +2924,145 @@ int sx1261_lora_rx_restart_if_idle(bool force) {
        so it cannot tell that a packet is coming in. Right after a packet it is almost surely free:
        restart then, or when the caller has waited long enough (force). A pending CAD reset or a TX
        window is left to the code that owns it. */
-    struct timespec ts;
     double now;
 
     if (!sx1261_lora_rx_enabled || sx1261_tx_inhibit_rx || sx1261_cad_reset_needed) {
         return 0;
     }
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    now = ts.tv_sec + ts.tv_nsec / 1e9;
+    now = sx1261_seconds();
     if (!force && (sx1261_last_packet_at == 0 || now - sx1261_last_packet_at > 0.1)) {
         return 0;
     }
     return (sx1261_lora_rx_restart_light() == LGW_REG_SUCCESS) ? 1 : -1;
+}
+
+/* -------------------------------------------------------------------------- */
+/* --- oeHoe: THE LEVEL OF A BAND --------------------------------------------- */
+
+/* An SX1261 without a channel to receive can measure the level of a band (sx1261_conf.spectrum): steps next to each other, over
+   and over. A step is a LoRa RX of 62.5 kHz with the RX gain of channel E, and without any IRQ, so that no packet is reported. lora_pkt_fwd
+   takes one step between two fetches: sx1261_spectrum_begin(), some ms without mx_concent in which the level settles, and
+   sx1261_spectrum_end(). Every sweep of the band is one line on stdout, which oeHoe reads. */
+
+static int sx1261_spectrum_setup(void) {
+    uint8_t buff[8];
+    int err;
+
+    buff[0] = (uint8_t)SX1261_STDBY_RC;
+    err = sx1261_reg_w(SX1261_SET_STANDBY, buff, 1);
+    if (err != LGW_REG_SUCCESS) return err;
+    if (sx1261_image_cal_needed) { /* after the reset of a CAD, for the band of this measurement */
+        (void)sx1261_image_cal_bytes(sx1261_spectrum.freq_hz + sx1261_spectrum.steps / 2 * sx1261_spectrum.step_hz, buff);
+        sx1261_tcxo_calibrate();
+        sx1261_clear_device_errors();
+        err = sx1261_reg_w(SX1261_CALIBRATE_IMAGE, buff, 2);
+        if (err != LGW_REG_SUCCESS) return err;
+        sx1261_wait_image_cal();
+        sx1261_image_cal_needed = false;
+    }
+    buff[0] = (uint8_t)SX1261_STDBY_XOSC;
+    err = sx1261_reg_w(SX1261_SET_STANDBY, buff, 1);
+    if (err != LGW_REG_SUCCESS) return err;
+    if (sx1261_tcxo) wait_ms(6); /* its start, see sx1261_lora_rx_restart() */
+    buff[0] = 0x01; /* PACKET_TYPE_LORA */
+    err = sx1261_reg_w(SX1261_SET_PACKET_TYPE, buff, 1);
+    if (err != LGW_REG_SUCCESS) return err;
+    buff[0] = 7;    /* SF7: the level does not depend on it */
+    buff[1] = 0x03; /* 62.5 kHz */
+    buff[2] = 1;    /* CR 4/5 */
+    buff[3] = 0;    /* no LowDataRateOptimize */
+    err = sx1261_reg_w(SX1261_SET_MODULATION_PARAMS, buff, 4);
+    if (err != LGW_REG_SUCCESS) return err;
+    buff[0] = (SX1261_REG_BW500_WORKAROUND >> 8) & 0xFF;
+    buff[1] = (SX1261_REG_BW500_WORKAROUND >> 0) & 0xFF;
+    buff[2] = 0x00; /* BW < 500 kHz */
+    err = sx1261_reg_w(SX1261_WRITE_REGISTER, buff, 3);
+    if (err == LGW_REG_SUCCESS) err = sx1261_write_rx_packet_params();
+    if (err == LGW_REG_SUCCESS) err = sx1261_write_rx_gain();
+    if (err != LGW_REG_SUCCESS) return err;
+    memset(buff, 0, sizeof buff); /* no IRQ at all */
+    err = sx1261_reg_w(SX1261_SET_DIO_IRQ_PARAMS, buff, 8);
+    if (err != LGW_REG_SUCCESS) return err;
+    buff[0] = (SX1261_IRQ_ALL >> 8) & 0xFF;
+    buff[1] = (SX1261_IRQ_ALL >> 0) & 0xFF;
+    return sx1261_reg_w(SX1261_CLR_IRQ_STATUS, buff, 2);
+}
+
+/* Steps of step_hz from freq_hz, the middle of the first one, in one band of the image calibration. Before the first step the chip
+   has the calibration of lgw_start(). */
+int sx1261_spectrum_configure(uint32_t freq_hz, uint32_t step_hz, uint16_t steps, bool boosted) {
+    memset(&sx1261_spectrum, 0, sizeof sx1261_spectrum);
+    if (freq_hz == 0 || step_hz == 0 || steps == 0 || steps > SX1261_SPECTRUM_STEPS_MAX) {
+        printf("ERROR: %s: %u steps of %u Hz from %u Hz (at most %d steps)\n", __FUNCTION__, steps, step_hz, freq_hz,
+               SX1261_SPECTRUM_STEPS_MAX);
+        return LGW_REG_ERROR;
+    }
+    sx1261_lora_rx_boosted = boosted;
+    sx1261_spectrum.freq_hz = freq_hz;
+    sx1261_spectrum.step_hz = step_hz;
+    sx1261_spectrum.steps = steps;
+    sx1261_spectrum.on = true;
+    printf("SX1261: measures the level of a band: %u steps of %u Hz from %u Hz\n", steps, step_hz, freq_hz);
+    return LGW_REG_SUCCESS;
+}
+
+bool sx1261_spectrum_active(void) {
+    return sx1261_spectrum.on;
+}
+
+/* The chip receives on the next step of the band; true: sx1261_spectrum_end() reads its level some ms later. Not during a TX. The
+   caller holds mx_concent, for both. */
+bool sx1261_spectrum_begin(void) {
+    static uint32_t errors = 0;
+    uint32_t freq_hz = sx1261_spectrum.freq_hz + sx1261_spectrum.step * sx1261_spectrum.step_hz;
+    int32_t freq_reg = SX1261_FREQ_TO_REG(freq_hz);
+    uint8_t buff[4];
+    int err;
+
+    if (!sx1261_spectrum.on || sx1261_tx_inhibit_rx || sx1261_seconds() < sx1261_spectrum.pause_until) return false;
+    if (sx1261_cad_reset_needed) sx1261_cad_finish();
+    if (sx1261_spectrum.step == 0) sx1261_spectrum.began = sx1261_seconds();
+    err = sx1261_spectrum.ready ? LGW_REG_SUCCESS : sx1261_spectrum_setup();
+    buff[0] = (uint8_t)SX1261_STDBY_XOSC;
+    if (err == LGW_REG_SUCCESS) err = sx1261_reg_w(SX1261_SET_STANDBY, buff, 1);
+    buff[0] = (uint8_t)(freq_reg >> 24);
+    buff[1] = (uint8_t)(freq_reg >> 16);
+    buff[2] = (uint8_t)(freq_reg >> 8);
+    buff[3] = (uint8_t)(freq_reg >> 0);
+    if (err == LGW_REG_SUCCESS) err = sx1261_reg_w(SX1261_SET_RF_FREQUENCY, buff, 4);
+    buff[0] = buff[1] = buff[2] = 0xFF; /* continuous */
+    if (err == LGW_REG_SUCCESS) err = sx1261_reg_w(SX1261_SET_RX, buff, 3);
+    sx1261_spectrum.ready = sx1261_spectrum.measuring = err == LGW_REG_SUCCESS;
+    if (err != LGW_REG_SUCCESS) {
+        sx1261_spectrum.pause_until = sx1261_seconds() + SX1261_SPECTRUM_PAUSE_S;
+        errors++;
+        if (errors == 1 || errors % 100 == 0) {
+            printf("ERROR: SX1261: the level of the band could not be measured (SPI error; %u %s since the start)\n", errors,
+                   errors == 1 ? "time" : "times");
+        }
+    }
+    return sx1261_spectrum.measuring;
+}
+
+void sx1261_spectrum_end(void) {
+    static char hex[2 * SX1261_SPECTRUM_SAMPLES * SX1261_SPECTRUM_STEPS_MAX + 1];
+    uint8_t buff[2];
+    int i, at = SX1261_SPECTRUM_SAMPLES * sx1261_spectrum.step;
+
+    if (!sx1261_spectrum.measuring) return; /* a TX or a CAD took the chip meanwhile: this step comes again */
+    sx1261_spectrum.measuring = false;
+    for (i = 0; i < SX1261_SPECTRUM_SAMPLES; i++) {
+        buff[0] = buff[1] = 0x00;
+        sx1261_spectrum.level[at + i] = sx1261_reg_r(SX1261_GET_RSSI_INST, buff, 2) == LGW_REG_SUCCESS ? buff[1] : 0xFF;
+    }
+    if (++sx1261_spectrum.step < sx1261_spectrum.steps) return;
+    sx1261_spectrum.step = 0;
+    for (i = 0; i < SX1261_SPECTRUM_SAMPLES * sx1261_spectrum.steps; i++) {
+        snprintf(&hex[2 * i], 3, "%02X", sx1261_spectrum.level[i]);
+    }
+    printf("SX1261-SPECTRUM: from=%u step=%u steps=%u samples=%d ms=%.0f data=%s\n", sx1261_spectrum.freq_hz,
+           sx1261_spectrum.step_hz, sx1261_spectrum.steps, SX1261_SPECTRUM_SAMPLES,
+           (sx1261_seconds() - sx1261_spectrum.began) * 1000.0, hex);
 }
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */

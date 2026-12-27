@@ -74,6 +74,9 @@ class SimBackend(RadioBackend):
         self.channels = {ch.id: ch for ch in channels}
         self.reconfigure_count += 1
 
+    def update_channels(self, channels: list[ChannelSpec]) -> None:
+        self.channels = {ch.id: ch for ch in channels}
+
     async def transmit(self, channel: ChannelSpec, payload: bytes) -> TxResult:
         if self._busy:
             # This must never happen: the TX scheduler sends one packet at a time.

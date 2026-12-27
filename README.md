@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/oehoe-logo.svg" alt="oeHoe" width="160"></p>
 
-<h1 align="center">oeHoe-OpenHop</h1>
+<h1 align="center">oeHoe</h1>
 
 <p align="center"><b>Multi-channel LoRa hardware as radios for OpenHop</b></p>
 
@@ -11,109 +11,74 @@
   <a href="https://github.com/HansvanMeer/oeHoe-OpenHop/issues">Issues</a>
 </p>
 
-oeHoe-OpenHop is a plugin for [OpenHop](https://github.com/openhop-dev/openhop_repeater). It lets the official, unmodified OpenHop use multi-channel LoRa hardware: every channel you switch on appears in OpenHop as a radio of its own, an openHop TCP modem. Among others, it works with SX1302 and SX1303 concentrator modules that have an SX1261 or SX1262 side radio.
+oeHoe is a plugin for [OpenHop](https://github.com/openhop-dev/openhop_repeater). It connects LoRa hardware with more than one receiver to the official, unmodified OpenHop: every channel you switch on appears there as a radio of its own. OpenHop keeps doing what it does, such as the radio settings, the duty cycle and the repeating; oeHoe drives the hardware and shows what it receives.
 
-oeHoe-OpenHop uses what OpenHop already offers wherever it can. OpenHop chooses the radio settings, sets the duty cycle, repeats between radios, shows the sensors and reads the GPS. oeHoe-OpenHop drives the hardware and adds only what OpenHop cannot do itself.
+<p align="center"><img src="docs/assets/overview.gif" alt="The Overview tab of the plugin page, live: packets come in and go out on the timeline of each channel, and pointing at a packet shows its details" width="820"></p>
 
-> [!NOTE]
-> **Noncommercial license.** The code is under PolyForm Noncommercial 1.0.0 and the documentation under CC BY-NC 4.0. Commercial use needs a separate written agreement, see [COMMERCIAL.md](COMMERCIAL.md).
+- **More channels from one board.** The SenseCAP M1 and the WM1302 have seven receive channels, of which OpenHop uses up to two at a time.
+- **A second chance when packets collide.** While channel E is off, its receiver listens along with channel G and goes for the stronger packet.
+- **See what happens.** Every frame shows live on the page, with charts of the last hours and days, and a clear message when something needs attention.
 
-## How it works
+## Supported hardware
 
-```mermaid
-flowchart LR
-    subgraph Pi["Raspberry Pi"]
-        OH["OpenHop<br/>(unchanged)"]
-        P["oeHoe-OpenHop<br/>plugin"]
-        D["Hardware driver<br/>(SX1302 boards: lora_pkt_fwd)"]
-    end
-    OH <-- "one TCP modem<br/>per channel" --> P
-    P <--> D
-    D <--> H["LoRa radio hardware"]
-```
+| | SenseCAP M1<br>868 MHz | Seeed WM1302 (SPI)<br>on the WM1302 Pi HAT, EU868 | oeHoe stack<br>Dual-RF v1.4a + PWR v1.4a, 868 MHz |
+|---|:---:|:---:|:---:|
+| LoRa radios | SX1302 + SX1261 | SX1302 + SX1262 | 2 |
+| Receive channels | 7 | 7 | 2 |
+| Channels in OpenHop at a time | 2 | 2 | 2 |
+| TX power | 12 to 27 dBm | 12 to 27 dBm | 1 to 30 dBm |
+| Check for a free channel before sending | ✅ | ✅ | ✅ |
+| Second receiver (mirror) for packets that collide | ✅ | ✅ | ✅ |
+| Spectrum of the band | ✅ | ✅ | ✅ |
+| GPS, for the location and the clock of the Pi | – | ✅ | – |
+| Temperature | ✅ | ✅ | ✅ |
+| Measures the antenna (VSWR) and the power sent | – | – | ✅ |
+| Watches the supplies and the fan | – | – | ✅ |
+| Live page with charts and a log | ✅ | ✅ | ✅ |
+| Checks whether the Pi is set up right | ✅ | ✅ | ✅ |
 
-## The plugin page
-
-<table>
-  <tr>
-    <td align="center" valign="top"><b>Status</b><br><img src="docs/assets/screenshot-status.png" alt="The Status tab: the state, the GPS of the board, the modems and their frequencies" width="260"></td>
-    <td align="center" valign="top"><b>Charts</b><br><img src="docs/assets/screenshot-charts.png" alt="The Charts tab: the SNR of received packets per band, and CRC errors next to weak packets" width="260"></td>
-    <td align="center" valign="top"><b>Settings</b><br><img src="docs/assets/screenshot-settings.png" alt="The Settings tab: the board, the region and the seven channels of the board" width="260"></td>
-  </tr>
-</table>
-
-## Hardware that works
-
-| Board | What it has |
-|---|---|
-| SenseCAP M1, 868 MHz | A Raspberry Pi 4 with an SX1302 concentrator and an SX1261 side radio |
-| Seeed WM1302 (SPI, EU868) on the Seeed WM1302 Pi HAT | An SX1302 concentrator with an SX1262 side radio, and a GPS on the HAT |
-
-Both boards have seven receive channels. The [wiki](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels) shows which LoRa settings each channel can use, and how long a packet is on air.
-
-Not tested yet, but they should work: the SenseCAP M1 for 915 MHz, and the Seeed WM1302 (SPI) for US915 or AS923 with an SX1262 side radio. See [Not tested yet](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels#not-tested-yet) on the wiki.
+Included but not tested: the SenseCAP M1 for 915 MHz, and the WM1302 for US915 and AS923. The [wiki](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels) shows which LoRa settings each channel can use.
 
 > [!IMPORTANT]
-> An SX1302 or SX1303 concentrator module must have an SX1261 or SX1262 side radio. Modules without one, such as the RAK2287 in many hotspot miners, do not work with oeHoe-OpenHop.
+> An SX1302 or SX1303 module needs an SX1261 or SX1262 side radio. Modules without one, such as the RAK2287 in many hotspot miners, do not work with oeHoe.
+
+### The oeHoe stack
+
+Two boards for OpenHop on 868 MHz that stack on a Raspberry Pi. Their firmware and services come with oeHoe.
+
+- **Dual-RF v1.4a** has two LoRa radios on one antenna. One keeps listening while the other checks the channel, listens along or scans the band. It transmits up to 30 dBm at the antenna connector, and measures the antenna with every packet.
+- **PWR v1.4a** powers the stack and the Pi, and watches the supplies, the temperatures and the fan.
+
+oeHoe turns all of that into one verdict: all good, or what is wrong and what to do about it. The one-time command below also puts the two services of the stack on the Pi.
 
 ## What you need
 
-- A Raspberry Pi with the **64-bit** Raspberry Pi OS: see [Which Raspberry Pi](#which-raspberry-pi). Tested with Raspberry Pi OS trixie, 64-bit and headless.
-- One of the boards above.
+- One of the supported boards.
+- A Raspberry Pi 4 Model B or 3 Model B+ (tested; [other models](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels#which-raspberry-pi)).
+- The latest **64-bit** Raspberry Pi OS, preferably a clean install. `dpkg --print-architecture` must say `arm64`.
 - OpenHop 1.1.5 or newer, installed with its own installer.
-
-> [!IMPORTANT]
-> The plugin only runs on the 64-bit Raspberry Pi OS. Check it with `dpkg --print-architecture`: it must say `arm64`. `uname -m` is not enough, because the 32-bit system can run a 64-bit kernel.
-
-### Which Raspberry Pi
-
-| Raspberry Pi | Works? |
-|---|---|
-| Pi 4 Model B, Pi 3 Model B+ | Yes, tested |
-| Pi 400, Compute Module 4, Pi 3 Model B | Not tested, but they should work: they have the processor of a tested model |
-| Pi Zero 2 W, Pi 3 Model A+ | Not tested yet: they have only 512 MB of memory |
-| Pi 5, Pi 500, Compute Module 5 | Not tested yet: they have a different chip for the pins (RP1) |
-| Pi 1, Pi Zero, Pi Zero W, Pi 2 Model B | No: they have no 64-bit processor (only the rare Pi 2 Model B v1.2 has one) |
-
-The wiki says more about each of them: [Which Raspberry Pi](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels#which-raspberry-pi).
 
 ## Installation
 
-1. Install OpenHop as OpenHop describes it.
-2. Open OpenHop's web interface and go through its setup wizard. As the radio, choose the **openHop TCP modem** on `127.0.0.1`, port `5055`.
-3. Download the plugin, `oehoe-<version>-py3-none-linux_aarch64.whl`, from the [releases](https://github.com/HansvanMeer/oeHoe-OpenHop/releases/latest) of this repository.
-4. In OpenHop, open **Plugins**, install the plugin from the file and enable it.
-5. Open the oeHoe-OpenHop page at `http://<pi>:8000/plugins/oehoe/`. If your board is not the SenseCAP M1, choose its board profile on the **Settings** tab and save.
-6. The **Status** tab shows whether the Pi needs a one-time step as root. If it does, it shows the exact command, for example:
+1. In OpenHop's setup wizard, choose **Network Wi-Fi Based** as the hardware, then **openHop Modem (Wi-Fi / Ethernet)**, with the address `127.0.0.1` and port `5055`.
+2. In OpenHop, open **Plugins**, then **Catalogue**, and choose **Install** at oeHoe.
+3. Open the oeHoe page at `http://<pi>:8000/plugins/oehoe/`, in the browser where you are logged in to OpenHop. If your board is not the SenseCAP M1 for 868 MHz, choose it on the **Settings** tab and press **Save and restart**.
+4. If the **Overview** tab shows a command, run it once on the command line of the Pi, then reboot. For the SenseCAP M1 it is:
    ```bash
-   sudo /var/lib/openhop_repeater/plugins/oehoe/current/venv/bin/oehoe-plugin setup --board <profile>
+   sudo /var/lib/openhop_repeater/plugins/oehoe/current/venv/bin/oehoe-plugin setup
    ```
-   Run it on the command line of the Pi, then reboot.
 
-oeHoe-OpenHop then writes its radios into OpenHop's configuration, with a backup, and restarts OpenHop. To update oeHoe-OpenHop, disable the plugin, install the newer file and enable it again; the settings stay.
+oeHoe then adds its radios to OpenHop's configuration, with a backup, and restarts OpenHop. It works when the Overview tab says *Running, all good* and each channel is *in OpenHop*. You change the frequency and the other radio settings in OpenHop, as for any radio.
+
+**To update**, choose **Update** under **Plugins** in OpenHop; your settings stay. The wiki has the rest: [before you install](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Before-you-install), [when something is wrong](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/How-it-works#when-something-is-wrong), and [updating and removing](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/How-it-works#updating-and-removing-the-plugin).
 
 > [!WARNING]
-> Use oeHoe-OpenHop at your own risk (see the disclaimer in [LICENSE](LICENSE)). It does not limit the TX power to what the law allows: the rules of your country, with your antenna and cable, are up to you.
+> Use oeHoe at your own risk. It does not limit the TX power to what the law allows: the rules of your country, with your antenna and cable, are up to you.
 
-## More information
+## Contributions
 
-The [wiki](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki) has the rest:
-
-- [Before you install](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Before-you-install): what the plugin needs, changes, runs and sends.
-- [Hardware and channels](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/Hardware-and-channels): the boards, how they differ, the LoRa settings per channel and the airtime of a packet.
-- [How it works](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/How-it-works): how oeHoe-OpenHop and OpenHop work together, the plugin page and its settings, and how to remove the plugin.
-- [System service](https://github.com/HansvanMeer/oeHoe-OpenHop/wiki/System-service): oeHoe-OpenHop without the plugin, and its command line.
-
-## Scope and contributions
-
-oeHoe-OpenHop has a clear scope and uses OpenHop's own features wherever possible. Bug reports are welcome as issues. Requests for features that OpenHop already offers, or that fall outside this scope, are closed. Pull requests are not accepted. There is no promise of support or of a reply.
+Bug reports are welcome as issues. Requests for what OpenHop already offers are closed, and pull requests are not accepted. There is no promise of support or of a reply.
 
 ## License
 
-| What | License | In short |
-|---|---|---|
-| Code | [PolyForm Noncommercial 1.0.0](LICENSES/PolyForm-Noncommercial-1.0.0.txt) | Use, change and share it for any noncommercial purpose |
-| Documentation | [CC BY-NC 4.0](LICENSES/CC-BY-NC-4.0.txt) | Share and adapt it with credit, for noncommercial purposes |
-| Name and logo | All rights reserved | You may use them to refer to this project |
-
-Commercial use needs a separate agreement, see [COMMERCIAL.md](COMMERCIAL.md). Parts made by others keep their own licenses: the parts of the HAL overlay in `hal/overlay/` that come from Semtech (Revised BSD), Chart.js and the colour tokens of OpenHop's web interface (MIT), and the fonts Inter and Michroma (SIL Open Font License). See [LICENSE](LICENSE) for the full terms.
+oeHoe is free for noncommercial use: the code under [PolyForm Noncommercial 1.0.0](LICENSES/PolyForm-Noncommercial-1.0.0.txt), the documentation under [CC BY-NC 4.0](LICENSES/CC-BY-NC-4.0.txt). The name and the logo are reserved. Commercial use needs a separate written agreement, see [COMMERCIAL.md](COMMERCIAL.md). Parts made by others keep their own licenses, see [LICENSE](LICENSE).

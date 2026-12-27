@@ -1,0 +1,168 @@
+{
+  "format": 1,
+  "commit": "9abd65907f7f376ca4eec07322f10d762d78a855",
+  "services": {
+    "lora-rf": "0.7.0",
+    "lora-pwr": "0.9.0"
+  },
+  "python": "3.9",
+  "firmware": [
+    {
+      "file": "firmware/rf-dual-v1.4a-fw0.6.0.bin",
+      "version": "0.6.0",
+      "protocol": "1.11",
+      "board": "lora-pcbs RF dual v1.4a",
+      "board_kind": 1,
+      "board_rev_code": 1,
+      "board_rev": "1.4a",
+      "sha256": "fd22c461ca411f8fdad3cb3e544e3072c5064449b9380c63229c730ccd26d2e7",
+      "size": 27816
+    }
+  ],
+  "files": {
+    "firmware/rf-dual-v1.4a-fw0.6.0.bin": {
+      "sha256": "fd22c461ca411f8fdad3cb3e544e3072c5064449b9380c63229c730ccd26d2e7",
+      "size": 27816
+    },
+    "host/lora_pwr/__init__.py": {
+      "sha256": "b096d16324062a1e67f2501c6970cba09deceebf2a71308ecc593a6868886ba5",
+      "size": 167
+    },
+    "host/lora_pwr/__main__.py": {
+      "sha256": "18287aa342d86c776b1bbc57035f645cdd9898deaf3e8a0be6d165d5558e19cd",
+      "size": 17195
+    },
+    "host/lora_pwr/control.py": {
+      "sha256": "845ac56fc9645a3142f2066ce8b6654938620fde3747f8b8136debbf282d4212",
+      "size": 11889
+    },
+    "host/lora_pwr/hardware.py": {
+      "sha256": "ee3cdd735ac51a05884cf7f3ccd7a4ac447f7d8f1beaf7bd9c1aed9f7604b22b",
+      "size": 6868
+    },
+    "host/lora_pwr/limits.py": {
+      "sha256": "0afa10149aa882831f2e813b38549237340d109b8663537bf926ba06f8d26a86",
+      "size": 1137
+    },
+    "host/lora_pwr/parts.py": {
+      "sha256": "273b08c8dbde09cdc223b9d5c4f7c3841ac84fce9c6cd2285362c287c2ff45c8",
+      "size": 6925
+    },
+    "host/lora_pwr/pi.py": {
+      "sha256": "828ee38cb94f1d6a8b5e506647619afd4d49229012b06e7b0515f0149806063b",
+      "size": 5212
+    },
+    "host/lora_pwr/request.py": {
+      "sha256": "42afc272ed5ca6fd1bc5815b7eae6e3b893f067864c3b3c7a2aee556a73a0231",
+      "size": 14065
+    },
+    "host/lora_pwr/service.py": {
+      "sha256": "f36ad9d728142ff8e3703d97e9913b994204bd4386563ff93db66e82f675321f",
+      "size": 22198
+    },
+    "host/lora_pwr/settings.py": {
+      "sha256": "75658f9e9621944b068470deccfcbf5295ac40e9832b2e60cb9b6b29f81f45d0",
+      "size": 5219
+    },
+    "host/lora_pwr/state.py": {
+      "sha256": "e3eddd0fdd478ef969be992613c00a70dbd95cdaff73c8ba7b9fc70e7d0d8554",
+      "size": 2518
+    },
+    "host/lora_rf/__init__.py": {
+      "sha256": "1d64ff4b880cd6cba41bb3a9abdd08417c077cc37493b6235fe112d6e6a4f528",
+      "size": 148
+    },
+    "host/lora_rf/advice.py": {
+      "sha256": "e3dd0c04effe83d44a5f3f2f8be7a84b436f8bb194b9b7534459b7a8adec22e5",
+      "size": 15621
+    },
+    "host/lora_rf/board.py": {
+      "sha256": "26600530afe6dacb3aa605459f7e31f89ca5a4602d8b2ff0dd936a731bf17b7c",
+      "size": 7985
+    },
+    "host/lora_rf/bus.py": {
+      "sha256": "02f6d1f8a3ff77aec806ae2dd39c1d34de9bfba7fa4bc00ca5d7d9c32be61ffd",
+      "size": 2220
+    },
+    "host/lora_rf/flasher.py": {
+      "sha256": "33123fb6cf4a39338e5a0d032cfdd62fd5ead4d2b2918515541adf73ec8a8eab",
+      "size": 3364
+    },
+    "host/lora_rf/format3.py": {
+      "sha256": "6cca803cbbb6f2bb9b256a7397aab59b9727036c62166417b9771563bb9068a6",
+      "size": 21499
+    },
+    "host/lora_rf/gpio.py": {
+      "sha256": "cfd1ac857439c9f34d2e5761e6f3326533ca4cc9dfe28ab7849755322437874b",
+      "size": 5303
+    },
+    "host/lora_rf/lock.py": {
+      "sha256": "96c6792037b2eb56a6e9db1243a219166a1cdd9aeda096c89a036b1395a05b50",
+      "size": 4115
+    },
+    "host/lora_rf/protocol.py": {
+      "sha256": "da6a9fe72fc83429fd7068b507b574516f51a2f03983e05c28372aee3e83948a",
+      "size": 4315
+    },
+    "host/lora_rf/records.py": {
+      "sha256": "dedfaf88bd54966771d7c95ab44bca0639c4f4548b46f381bc40e506abce6e61",
+      "size": 26471
+    },
+    "host/lora_rf/service.py": {
+      "sha256": "8553c996971452e787adaba97c38846b9a6a3fa1693323461d4505a28edf54c0",
+      "size": 51009
+    },
+    "host/lora_rf/systemd.py": {
+      "sha256": "d1d51cbf23a6ec85c12f9c768c136bd132e08515cb86f684a24220f5a4b8fef6",
+      "size": 1758
+    },
+    "host/lora_rf/tx_power.py": {
+      "sha256": "1ffb3b563e04f59ba42e3a47754616e7d3d21f2bd35215f5cf477de08c13f7aa",
+      "size": 3831
+    },
+    "host/lora_rf/update.py": {
+      "sha256": "4bc491b2f2724b18214f77196e40199c470c71d76206ec7301ab3cd11e20af04",
+      "size": 38334
+    },
+    "licenses/ARM-CMSIS-Core-Apache-2.0.txt": {
+      "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "size": 11357
+    },
+    "licenses/NOTICE.txt": {
+      "sha256": "81465ee45f4d7d2e802a1a300485a6136909c055edac40aac229fb65d2f16dbb",
+      "size": 1786
+    },
+    "licenses/ST-CMSIS-Device-Apache-2.0.txt": {
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size": 11357
+    },
+    "licenses/ST-LL-BSD-3-Clause.txt": {
+      "sha256": "3564c849dfd5e628732afb7933ccb1c983b53f7ac6bb237b6177691339082671",
+      "size": 1485
+    },
+    "licenses/newlib.txt": {
+      "sha256": "0bfdc2998ef1ea3fcba3efa4019f0c89c4dbdb179eec1fa9fade126640f1631e",
+      "size": 72462
+    },
+    "systemd/lora-pwr.service": {
+      "sha256": "08f69e99e7ec8e1b5e7a24a9b617dc0ce98d98a3fe4704e362949578067fbe77",
+      "size": 675
+    },
+    "systemd/lora-pwr.sysusers": {
+      "sha256": "1ec5c4ad4952ba07fa51f2d1d82621b06a7c3cf63305bbe9ba812e7941cdf6de",
+      "size": 157
+    },
+    "systemd/lora-rf.conf": {
+      "sha256": "b857c95cf4680bc9aff0c65a244edd3daa5655629e82881f39750c64d444f6a8",
+      "size": 179
+    },
+    "systemd/lora-rf.service": {
+      "sha256": "2240085a1d9beb473995caa180a136c8da8b87f73dee7b729205c1b853a82d52",
+      "size": 1070
+    },
+    "systemd/lora-rf.sysusers": {
+      "sha256": "228f33b9479e350bbc9ec22976f2f7825c9872e9855910ece996d0b3c356ec93",
+      "size": 224
+    }
+  }
+}

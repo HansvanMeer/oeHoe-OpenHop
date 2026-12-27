@@ -471,6 +471,10 @@ def rxpk_to_frame(rxpk: dict, received_at: Optional[float] = None) -> Optional[R
     Returns None for non-LoRa packets (FSK). Raises :class:`ProtocolError` for
     a LoRa packet with missing or invalid fields. ``crc_ok`` is ``stat == 1``
     (1 = CRC ok, -1 = CRC error, 0 = no CRC).
+
+    ``codr`` is the coding rate of the sender, from the header of its packet. ``foff`` (the frequency
+    of the sender minus that of the channel, in Hz) says something of the sender only in a packet of
+    the SX1302 itself: for the other radios the packet forwarder fills in 0.
     """
     if not isinstance(rxpk, dict):
         raise ProtocolError("rxpk entry is not an object")
@@ -502,6 +506,8 @@ def rxpk_to_frame(rxpk: dict, received_at: Optional[float] = None) -> Optional[R
         stat = -1
     tmst = rxpk.get("tmst")
     rssis = rxpk.get("rssis")
+    source = rxpk_source(rxpk)
+    foff = rxpk.get("foff") if source == "sx1302" else None
     frame = RxFrame(
         payload=payload,
         frequency=freq_hz,
@@ -511,9 +517,10 @@ def rxpk_to_frame(rxpk: dict, received_at: Optional[float] = None) -> Optional[R
         snr=snr,
         crc_ok=stat == 1,
         coding_rate=parse_codr(rxpk.get("codr")),
-        source=rxpk_source(rxpk),
+        source=source,
         tmst=int(tmst) if isinstance(tmst, (int, float)) and not isinstance(tmst, bool) else None,
         signal_rssi=float(rssis) if isinstance(rssis, (int, float)) and not isinstance(rssis, bool) else None,
+        freq_offset_hz=float(foff) if isinstance(foff, (int, float)) and not isinstance(foff, bool) else None,
     )
     if received_at is not None:
         frame.received_at = received_at
@@ -563,17 +570,18 @@ def estimate_lora_airtime_ms(
     """Estimated LoRa airtime in milliseconds.
 
     Standard Semtech formula. ``cr`` is the denominator (5 to 8 for 4/5 to
-    4/8). Low data rate optimisation is assumed for SF11/SF12 at 125 kHz or
-    less unless given.
+    4/8). Low data rate optimisation is, unless given, on where the HAL
+    transmits with it (SET_PPM_ON in loragw_sx1302.h): SF11 and SF12 at
+    125 kHz and SF12 at 250 kHz, never at 62.5 kHz.
     """
     if low_dr_optimize is None:
-        low_dr_optimize = sf >= 11 and bw_hz <= 125000
+        low_dr_optimize = (sf >= 11 and bw_hz == 125000) or (sf == 12 and bw_hz == 250000)
     t_sym_ms = (2 ** sf) / (bw_hz / 1000.0)
-    t_preamble_ms = (preamble + 4.25) * t_sym_ms
+    t_preamble_ms = (preamble + (4.25 if sf >= 7 else 6.25)) * t_sym_ms  # SF5 and SF6: a longer sync, and 8 bits less below
     de = 1 if low_dr_optimize else 0
     ih = 0 if explicit_header else 1
     crc_val = 1 if crc_on else 0
-    numerator = 8 * payload_size - 4 * sf + 28 + 16 * crc_val - 20 * ih
+    numerator = 8 * payload_size - 4 * sf + (28 if sf >= 7 else 20) + 16 * crc_val - 20 * ih
     denominator = 4 * (sf - 2 * de)
     n_payload = 8 + max(0, math.ceil(numerator / denominator)) * cr
     return t_preamble_ms + n_payload * t_sym_ms

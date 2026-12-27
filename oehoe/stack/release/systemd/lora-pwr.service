@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Hans van Meer
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Part of the support for the oeHoe stack.
+[Unit]
+Description=lora-pwr: fan, temperature and current of the PWR board
+After=local-fs.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/lora-firmware
+ExecStart=/usr/bin/python3 -sE -m lora_pwr service
+ExecStopPost=/usr/bin/python3 -sE -m lora_pwr fan-full
+Restart=always
+RestartSec=2
+WatchdogSec=60
+NotifyAccess=main
+RuntimeDirectory=lora-pwr
+RuntimeDirectoryMode=0755
+StateDirectory=lora-pwr
+StateDirectoryMode=0755
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
