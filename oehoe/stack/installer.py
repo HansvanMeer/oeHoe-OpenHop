@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import contextlib
+import grp
 import hashlib
 import json
 import os
+import pwd
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -175,9 +178,8 @@ def _stop() -> None:
 
 
 def _start() -> None:
-    _run("systemctl", "daemon-reload")
+    _enable()
     for name in SERVICES:
-        _run("systemctl", "enable", name)
         _run("systemctl", "restart", name, check=False)
 
 
@@ -234,6 +236,55 @@ def _users() -> None:
     _run("systemd-tmpfiles", "--create", str(TMPFILES / "lora-rf.conf"))
 
 
+def _enable() -> None:
+    _run("systemctl", "daemon-reload")
+    for name in SERVICES:
+        _run("systemctl", "enable", name)
+
+
+def _lacking() -> list[str]:
+    def there(what: Any, name: str) -> Any:
+        try:
+            return what(name)
+        except KeyError:
+            return None
+
+    out = []
+    for name in ("systemd/lora-pwr.sysusers", "systemd/lora-rf.sysusers", "systemd/lora-rf.conf"):
+        for line in (RELEASE / name).read_text(encoding="utf-8").splitlines():
+            kind, what, *more = shlex.split(line, comments=True) or ("", "")
+            if kind == "g" and not there(grp.getgrnam, what):
+                out.append(f"the group {what}")
+            elif kind == "u" and not there(pwd.getpwnam, what):
+                out.append(f"the user {what}")
+            elif kind == "m" and what not in getattr(there(grp.getgrnam, more[0]), "gr_mem", ()):
+                out.append(f"{what} in the group {more[0]}")
+            elif kind == "d" and not Path(what).is_dir():
+                out.append(f"the folder {what}")
+    return out + [f"the start of {name} with the Pi" for name in SERVICES
+                  if _run("systemctl", "is-enabled", "--quiet", name, check=False).returncode]
+
+
+def _finish(later: bool) -> None:
+    print("OpenHop stops for a moment: nothing may be sent meanwhile. This can take two minutes; Ctrl-C does not stop it")
+    with _undisturbed():
+        bad: list[str] = []
+        try:
+            _users()
+            _enable()
+            os.sync()
+            lacking = _lacking()
+            if not (lacking or later):
+                since = time.time()
+                _start()
+                bad = _wait(since)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            lacking = [_why(exc)]
+        if lacking:
+            raise SetupStop(f"The installation of the services is not finished: {', '.join(lacking)}. Run this again.")
+        _check(bad)
+
+
 def install(dry_run: bool, reboot: bool, waiting: bool = False) -> bool:
     found = manifest()
     versions = ", ".join(f"{name} {found['services'][name]}" for name in SERVICES)
@@ -245,6 +296,11 @@ def install(dry_run: bool, reboot: bool, waiting: bool = False) -> bool:
     there = installed()
     idle = [name for name in SERVICES if not _active(name)]
     if up_to_date(found):
+        if lacking := _lacking():
+            print(f"+ finish the installation of the services; still missing: {', '.join(lacking)}")
+            if not dry_run:
+                _finish(reboot or waiting or not I2C.exists())
+            return True
         if not idle or reboot or waiting:
             return False
         print(f"+ start {' and '.join(idle)}")
@@ -274,9 +330,8 @@ def install(dry_run: bool, reboot: bool, waiting: bool = False) -> bool:
             _swap(new)
             _users()
             if reboot or not I2C.exists() or (waiting and idle):
-                _run("systemctl", "daemon-reload")
-                for name in SERVICES:
-                    _run("systemctl", "enable", name)
+                _enable()
+                os.sync()
                 return True
             since = time.time()
             _start()
